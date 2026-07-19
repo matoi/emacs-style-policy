@@ -1,0 +1,110 @@
+# style-policy
+
+`style-policy` is an Emacs library for choosing editing and formatting
+behavior from the code that is already present, project configuration, and
+the relationship of the project to its user.
+
+The project is intentionally policy-oriented.  It coordinates existing
+packages instead of replacing formatters, EditorConfig, or indentation
+engines.
+
+## Status
+
+This repository contains an early implementation.  Its public API and policy
+model may still change.
+
+## Policy
+
+When a file is opened, `style-policy`:
+
+1. observes the indentation already used by the file;
+2. reads applicable EditorConfig properties;
+3. discovers the formatter and its project configuration;
+4. classifies the file as non-VCS, owned, or external;
+5. resolves conflicts and applies buffer-local settings; and
+6. enables or disables broad formatting features.
+
+A reliable observation of existing code wins over EditorConfig.  Formatter
+configuration wins in owned projects.  In an external project, a conflict
+between existing code and formatter configuration disables automatic
+formatting so that saving a file does not unexpectedly normalize it.
+
+Automatic formatting is enabled by default for owned projects and files
+outside Git.  In an external Git repository it requires applicable formatter
+configuration.  An explicit override always wins.
+
+An `.editorconfig` file alone never authorizes whole-buffer formatting.
+
+## Installation
+
+Put the repository on `load-path`, then enable the global mode:
+
+```elisp
+(add-to-list 'load-path "/path/to/emacs-style-policy")
+(require 'style-policy)
+
+(setq style-policy-owned-remote-owners '("matoi")
+      style-policy-owned-directory-roots
+      '("~/ghq/github.com/matoi/"))
+(style-policy-mode 1)
+```
+
+The integrations with EditorConfig, dtrt-indent, Apheleia,
+aggressive-indent, and ws-butler are optional.  When an integration package
+is installed, `style-policy` loads and coordinates it.
+
+Apheleia does not install formatter executables.  Install the tools selected
+by `apheleia-mode-alist`, or provide them through a project environment such
+as envrc/direnv.  `style-policy-explain` reports the command and its
+availability for every formatter in the active pipeline.  A formatter known
+to be unavailable disables automatic formatting rather than failing on each
+save.
+
+Prettier may be installed either in the project or as a user-global command.
+style-policy resolves the API module belonging to the selected executable, so
+a global executable remains usable for configuration inspection.  For
+StyLua, the uncustomized Apheleia command is augmented with the current file
+path and parent-directory search so that formatter execution and policy
+discovery use the same `stylua.toml`.
+
+For dtrt-indent, conservative defaults suitable for overriding declared
+configuration can be enabled with:
+
+```elisp
+(setq dtrt-indent-min-relevant-lines 20
+      dtrt-indent-min-quality 95.0
+      dtrt-indent-min-matching-indentations 2)
+```
+
+## Overrides
+
+For one Git repository:
+
+```sh
+git config --local emacs.autoFormat true
+git config --local emacs.autoFormat false
+git config --local --unset emacs.autoFormat
+```
+
+A directory-local or file-local override can use
+`style-policy-auto-format`.  Its value is `auto`, `t`, or `nil`.
+
+```elisp
+((nil . ((style-policy-auto-format . nil))))
+```
+
+## Diagnostics
+
+Use `M-x style-policy-explain` to inspect the inputs, conflicts, decision,
+formatter availability, and applied settings for the current buffer.  Use
+`M-x style-policy-refresh` after changing project configuration.
+
+## Development
+
+```sh
+make test
+make check
+```
+
+See [docs/integration.md](docs/integration.md) when replacing independent
+global formatting and whitespace hooks in an existing Emacs configuration.

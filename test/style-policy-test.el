@@ -1,0 +1,315 @@
+;;; style-policy-test.el --- Tests for style-policy -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'style-policy)
+
+(defconst style-policy-test--observed-two-spaces
+  '(:reliable t :indent-tabs-mode nil :indent-width 2
+    :confidence 1.0 :relevant-lines 50))
+
+(defconst style-policy-test--observed-four-spaces
+  '(:reliable t :indent-tabs-mode nil :indent-width 4
+    :confidence 1.0 :relevant-lines 50))
+
+(ert-deftest style-policy-external-without-formatter-config-is-safe ()
+  (let ((decision
+         (style-policy--decide
+          :root "/repo/" :kind 'external
+          :observation style-policy-test--observed-two-spaces
+          :editorconfig '(:indent-tabs-mode nil :indent-width 2)
+          :formatter 'prettier :formatter-config nil
+          :formatter-style '(:indent-tabs-mode nil :indent-width 2))))
+    (should-not (style-policy-decision-auto-format decision))
+    (should (eq (style-policy-decision-reason decision)
+                'external-project-without-formatter-config))))
+
+(ert-deftest style-policy-external-with-matching-formatter-config-formats ()
+  (let ((decision
+         (style-policy--decide
+          :root "/repo/" :kind 'external
+          :observation style-policy-test--observed-two-spaces
+          :editorconfig '(:indent-tabs-mode nil :indent-width 2)
+          :formatter 'prettier :formatter-config "/repo/.prettierrc"
+          :formatter-style '(:indent-tabs-mode nil :indent-width 2))))
+    (should (style-policy-decision-auto-format decision))
+    (should (eq (style-policy-decision-reason decision)
+                'external-project-with-formatter-config))))
+
+(ert-deftest style-policy-external-formatter-conflict-inhibits-formatting ()
+  (let ((decision
+         (style-policy--decide
+          :root "/repo/" :kind 'external
+          :observation style-policy-test--observed-four-spaces
+          :editorconfig '(:indent-tabs-mode nil :indent-width 2)
+          :formatter 'prettier :formatter-config "/repo/.prettierrc"
+          :formatter-style '(:indent-tabs-mode nil :indent-width 2))))
+    (should-not (style-policy-decision-auto-format decision))
+    (should (= (style-policy-decision-indent-width decision) 4))
+    (should (eq (alist-get 'indent-width
+                           (style-policy-decision-indent-sources decision))
+                'observation))
+    (should (eq (style-policy-decision-reason decision)
+                'formatter-conflicts-with-existing-code))))
+
+(ert-deftest style-policy-owned-project-prefers-formatter ()
+  (let ((decision
+         (style-policy--decide
+          :root "/repo/" :kind 'owned
+          :observation style-policy-test--observed-four-spaces
+          :editorconfig '(:indent-tabs-mode nil :indent-width 4)
+          :formatter 'prettier :formatter-config "/repo/.prettierrc"
+          :formatter-style '(:indent-tabs-mode nil :indent-width 2))))
+    (should (style-policy-decision-auto-format decision))
+    (should (= (style-policy-decision-indent-width decision) 2))
+    (should (eq (alist-get 'indent-width
+                           (style-policy-decision-indent-sources decision))
+                'formatter))))
+
+(ert-deftest style-policy-non-vcs-formats-by-default ()
+  (let ((decision
+         (style-policy--decide
+          :kind 'non-vcs :observation nil :editorconfig nil)))
+    (should (style-policy-decision-auto-format decision))
+    (should (eq (style-policy-decision-reason decision) 'outside-git))))
+
+(ert-deftest style-policy-explicit-overrides-win ()
+  (let ((off
+         (style-policy--decide
+          :kind 'owned :override nil
+          :formatter 'prettier :formatter-config "/repo/.prettierrc"))
+        (on
+         (style-policy--decide
+          :kind 'external :override t :formatter nil :formatter-config nil)))
+    (should-not (style-policy-decision-auto-format off))
+    (should (eq (style-policy-decision-reason off) 'explicitly-disabled))
+    (should (style-policy-decision-auto-format on))
+    (should (eq (style-policy-decision-reason on) 'explicitly-enabled))))
+
+(ert-deftest style-policy-unavailable-formatter-disables-automatic-formatting ()
+  (let ((decision
+         (style-policy--decide
+          :kind 'owned :override t :formatter 'black
+          :formatter-statuses
+          '((:formatter black :command "black" :available nil)))))
+    (should-not (style-policy-decision-auto-format decision))
+    (should (eq (style-policy-decision-reason decision)
+                'formatter-unavailable))))
+
+(ert-deftest style-policy-reports-missing-formatter-command ()
+  (let ((apheleia-formatters '((black . ("black" "-")))))
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (&rest _) nil)))
+      (let ((status (style-policy--formatter-status
+                     'black "/repo/" "/repo/")))
+        (should (equal (plist-get status :command) "black"))
+        (should-not (plist-get status :available))))))
+
+(ert-deftest style-policy-observation-wins-over-editorconfig ()
+  (let ((decision
+         (style-policy--decide
+          :kind 'external
+          :observation style-policy-test--observed-four-spaces
+          :editorconfig '(:indent-tabs-mode nil :indent-width 2))))
+    (should (= (style-policy-decision-indent-width decision) 4))
+    (should (equal (style-policy-decision-conflicts decision)
+                   '((:between observation editorconfig
+                      :property :indent-width))))))
+
+(ert-deftest style-policy-unreliable-observation-falls-back ()
+  (let ((decision
+         (style-policy--decide
+          :kind 'external
+          :observation '(:reliable nil :indent-width 8)
+          :editorconfig '(:indent-tabs-mode nil :indent-width 4)
+          :formatter 'black :formatter-config "/repo/pyproject.toml"
+          :formatter-style '(:indent-tabs-mode nil :indent-width 4))))
+    (should (= (style-policy-decision-indent-width decision) 4))
+    (should (eq (alist-get 'indent-width
+                           (style-policy-decision-indent-sources decision))
+                'formatter))))
+
+(ert-deftest style-policy-editorconfig-preserves-explicit-false ()
+  (let* ((properties (make-hash-table))
+         style)
+    (puthash 'indent_style "space" properties)
+    (puthash 'indent_size "2" properties)
+    (puthash 'trim_trailing_whitespace "false" properties)
+    (setq style (style-policy--editorconfig-style properties))
+    (should (style-policy--plist-has-p style :indent-tabs-mode))
+    (should-not (plist-get style :indent-tabs-mode))
+    (should (= (plist-get style :indent-width) 2))
+    (should-not (plist-get style :trim-trailing-whitespace))))
+
+(ert-deftest style-policy-editorconfig-indent-size-tab-uses-tab-width ()
+  (let ((properties (make-hash-table)))
+    (puthash "indent_style" "tab" properties)
+    (puthash "indent_size" "tab" properties)
+    (puthash "tab_width" "8" properties)
+    (let ((style (style-policy--editorconfig-style properties)))
+      (should (plist-get style :indent-tabs-mode))
+      (should (= (plist-get style :indent-width) 8))
+      (should (= (plist-get style :tab-width) 8)))))
+
+(ert-deftest style-policy-does-not-dynamically-rebind-tab-width ()
+  (let ((tab-width 8)
+        (positive-number (symbol-function 'style-policy--positive-number))
+        (make-decision (symbol-function 'style-policy--make-decision))
+        (properties (make-hash-table :test #'equal)))
+    (puthash 'indent_style "tab" properties)
+    (puthash 'indent_size "4" properties)
+    (puthash 'tab_width "8" properties)
+    (cl-letf (((symbol-function 'style-policy--positive-number)
+               (lambda (value)
+                 (should (integerp tab-width))
+                 (funcall positive-number value)))
+              ((symbol-function 'style-policy--make-decision)
+               (lambda (&rest arguments)
+                 (should (integerp tab-width))
+                 (apply make-decision arguments))))
+      (let ((editorconfig (style-policy--editorconfig-style properties)))
+        (style-policy--decide
+         :kind 'external
+         :editorconfig editorconfig
+         :formatter 'clang-format)))))
+
+(ert-deftest style-policy-prettier-defaults-and-false-are-preserved ()
+  (let ((object (make-hash-table)))
+    (puthash "useTabs" :false object)
+    (let ((style (style-policy--json-object-style object)))
+      (should-not (plist-get style :indent-tabs-mode))
+      (should (= (plist-get style :indent-width) 2)))))
+
+(ert-deftest style-policy-prettier-resolves-global-package-from-executable ()
+  (unless (and (executable-find style-policy-prettier-node-program)
+               (executable-find "prettier"))
+    (ert-skip "Node and global Prettier are required"))
+  (let ((directory (make-temp-file "style-policy-prettier" t)))
+    (unwind-protect
+        (let ((file (expand-file-name "example.js" directory)))
+          (with-temp-file (expand-file-name ".prettierrc" directory)
+            (insert "{\"useTabs\": true, \"tabWidth\": 3}\n"))
+          (with-temp-file file (insert "const value = 1;\n"))
+          (let ((style (style-policy--prettier-style file directory)))
+            (should (plist-get style :indent-tabs-mode))
+            (should (= (plist-get style :indent-width) 3))))
+      (delete-directory directory t))))
+
+(ert-deftest style-policy-stylua-reads-explicit-indentation ()
+  (let ((config (make-temp-file "style-policy-stylua" nil ".toml")))
+    (unwind-protect
+        (progn
+          (with-temp-file config
+            (insert "indent_type = \"Spaces\"\nindent_width = 3\n"))
+          (let ((style (style-policy--stylua-style config)))
+            (should-not (plist-get style :indent-tabs-mode))
+            (should (= (plist-get style :indent-width) 3))
+            (should (= (plist-get style :tab-width) 3))))
+      (delete-file config))))
+
+(ert-deftest style-policy-adjusts-only-default-stylua-command ()
+  (let ((was-bound (boundp 'apheleia-formatters))
+        (old-value (and (boundp 'apheleia-formatters)
+                        (symbol-value 'apheleia-formatters))))
+    (unwind-protect
+        (progn
+          (set 'apheleia-formatters '((stylua . ("stylua" "-"))))
+          (setq style-policy--original-apheleia-stylua-command nil)
+          (style-policy--adjust-apheleia-formatters)
+          (should (equal
+                   (alist-get 'stylua (symbol-value 'apheleia-formatters))
+                   '("stylua" "--search-parent-directories"
+                     "--stdin-filepath" filepath "-")))
+          (style-policy--restore-apheleia-formatters)
+          (should (equal
+                   (alist-get 'stylua (symbol-value 'apheleia-formatters))
+                   '("stylua" "-")))
+          (set 'apheleia-formatters
+               '((stylua . ("stylua" "--config-path"
+                            "/custom/stylua.toml" "-"))))
+          (style-policy--adjust-apheleia-formatters)
+          (should (equal
+                   (alist-get 'stylua (symbol-value 'apheleia-formatters))
+                   '("stylua" "--config-path" "/custom/stylua.toml" "-"))))
+      (setq style-policy--original-apheleia-stylua-command nil)
+      (if was-bound
+          (set 'apheleia-formatters old-value)
+        (makunbound 'apheleia-formatters)))))
+
+(ert-deftest style-policy-shfmt-requires-specific-editorconfig-option ()
+  (let ((directory (make-temp-file "style-policy-shfmt" t)))
+    (unwind-protect
+        (let ((config (expand-file-name ".editorconfig" directory)))
+          (with-temp-file config
+            (insert "[*.sh]\nindent_style = space\nindent_size = 2\n"))
+          (should-not (style-policy--formatter-config
+                       'shfmt directory directory))
+          (with-temp-file config
+            (insert "[*.sh]\nindent_size = 2\nbinary_next_line = true\n"))
+          (should (equal (style-policy--formatter-config
+                          'shfmt directory directory)
+                         config)))
+      (delete-directory directory t))))
+
+(ert-deftest style-policy-nixfmt-has-fixed-indentation-style ()
+  (should (equal
+           (style-policy--formatter-style
+            'nixfmt nil "/repo/example.nix" "/repo/" nil)
+           '(:indent-tabs-mode nil :indent-width 2 :tab-width 2))))
+
+(ert-deftest style-policy-remote-owner-parsing ()
+  (should (equal (style-policy--remote-owner
+                  "git@github.com:matoi/emacs-style-policy.git")
+                 "matoi"))
+  (should (equal (style-policy--remote-owner
+                  "https://github.com/matoi/emacs-style-policy.git")
+                 "matoi")))
+
+(ert-deftest style-policy-principal-formatter-skips-unrecognized-pipeline-step ()
+  (should (eq (style-policy--principal-formatter '(isort black)) 'black)))
+
+(ert-deftest style-policy-finds-only-applicable-python-config ()
+  (let ((directory (make-temp-file "style-policy-test" t)))
+    (unwind-protect
+        (let ((pyproject (expand-file-name "pyproject.toml" directory)))
+          (with-temp-file pyproject
+            (insert "[project]\nname = \"example\"\n"))
+          (should-not
+           (style-policy--formatter-config 'black directory directory))
+          (with-temp-file pyproject
+            (insert "[tool.black]\nline-length = 88\n"))
+          (should (equal
+                   (style-policy--formatter-config
+                    'black directory directory)
+                   pyproject)))
+      (delete-directory directory t))))
+
+(ert-deftest style-policy-fallback-observer-requires-strong-evidence ()
+  (with-temp-buffer
+    (dotimes (_ 10)
+      (insert "  first\n    second\n"))
+    (let ((observation (style-policy--fallback-observation)))
+      (should (plist-get observation :reliable))
+      (should (= (plist-get observation :indent-width) 2))
+      (should-not (plist-get observation :indent-tabs-mode))))
+  (with-temp-buffer
+    (insert "  only-one-line\n")
+    (let ((observation (style-policy--fallback-observation)))
+      (should-not (plist-get observation :reliable)))))
+
+(ert-deftest style-policy-does-not-override-explicit-indentation-variable ()
+  (with-temp-buffer
+    (js-mode)
+    (setq-local js-indent-level 7)
+    (setq file-local-variables-alist '((js-indent-level . 7)))
+    (let ((style-policy-enable-ws-butler nil)
+          (style-policy-enable-apheleia nil)
+          (style-policy-enable-aggressive-indent nil)
+          (decision
+           (style-policy--decide
+            :kind 'non-vcs
+            :observation style-policy-test--observed-two-spaces)))
+      (style-policy--apply-decision decision)
+      (should (= js-indent-level 7)))))
+
+(provide 'style-policy-test)
+;;; style-policy-test.el ends here
