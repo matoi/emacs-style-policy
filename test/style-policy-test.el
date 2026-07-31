@@ -51,6 +51,75 @@
     (should (eq (style-policy-decision-reason decision)
                 'formatter-conflicts-with-existing-code))))
 
+(ert-deftest style-policy-external-pipeline-keeps-project-configured-steps ()
+  (let* ((isort-status
+          '(:formatter isort :command "isort" :available nil))
+         (black-status
+          '(:formatter black :command "black" :available t))
+         (decision
+          (style-policy--decide
+           :kind 'external
+           :observation style-policy-test--observed-two-spaces
+           :formatters '(isort black)
+           :formatter-results
+           `((:formatter isort :config nil :style nil
+              :status ,isort-status)
+             (:formatter black :config "/repo/pyproject.toml"
+              :style (:indent-tabs-mode nil :indent-width 2)
+              :status ,black-status))
+           :formatter-statuses (list isort-status black-status))))
+    (should (style-policy-decision-auto-format decision))
+    (should (equal (style-policy-decision-effective-formatters decision)
+                   '(black)))
+    (should (eq (style-policy-decision-formatter decision) 'black))
+    ;; An unavailable formatter does not inhibit the pipeline after policy has
+    ;; excluded it for lack of project configuration.
+    (should (eq (style-policy-decision-reason decision)
+                'external-project-with-formatter-config))
+    (let ((isort-result
+           (car (style-policy-decision-formatter-results decision))))
+      (should-not (plist-get isort-result :included))
+      (should (eq (plist-get isort-result :reason)
+                  'no-applicable-project-configuration)))))
+
+(ert-deftest style-policy-external-pipeline-removes-only-conflicting-step ()
+  (let ((decision
+         (style-policy--decide
+          :kind 'external
+          :observation style-policy-test--observed-four-spaces
+          :formatters '(isort black)
+          :formatter-results
+          '((:formatter isort :config "/repo/.isort.cfg" :style nil
+             :status (:formatter isort :available t))
+            (:formatter black :config "/repo/pyproject.toml"
+             :style (:indent-tabs-mode nil :indent-width 2)
+             :status (:formatter black :available t))))))
+    (should (style-policy-decision-auto-format decision))
+    (should (equal (style-policy-decision-effective-formatters decision)
+                   '(isort)))
+    (should (= (style-policy-decision-indent-width decision) 4))
+    (should (eq
+             (plist-get
+              (cadr (style-policy-decision-formatter-results decision))
+              :reason)
+             'conflicts-with-existing-code))))
+
+(ert-deftest style-policy-owned-and-explicit-pipelines-are-not-filtered ()
+  (let ((results
+         '((:formatter isort :config nil :style nil)
+           (:formatter black :config nil
+            :style (:indent-tabs-mode nil :indent-width 4)))))
+    (dolist (decision
+             (list
+              (style-policy--decide
+               :kind 'owned :formatters '(isort black)
+               :formatter-results results)
+              (style-policy--decide
+               :kind 'external :override t :formatters '(isort black)
+               :formatter-results results)))
+      (should (equal (style-policy-decision-effective-formatters decision)
+                     '(isort black))))))
+
 (ert-deftest style-policy-owned-project-prefers-formatter ()
   (let ((decision
          (style-policy--decide
@@ -84,6 +153,22 @@
     (should (eq (style-policy-decision-reason off) 'explicitly-disabled))
     (should (style-policy-decision-auto-format on))
     (should (eq (style-policy-decision-reason on) 'explicitly-enabled))))
+
+(ert-deftest style-policy-auto-format-override-does-not-change-indentation-source ()
+  (let ((decision
+         (style-policy--decide
+          :kind 'external :override t
+          :observation style-policy-test--observed-four-spaces
+          :formatters '(black)
+          :formatter-results
+          '((:formatter black :config nil
+             :style (:indent-tabs-mode nil :indent-width 2))))))
+    (should (style-policy-decision-auto-format decision))
+    (should (= (style-policy-decision-indent-width decision) 4))
+    (should (eq (alist-get
+                 'indent-width
+                 (style-policy-decision-indent-sources decision))
+                'observation))))
 
 (ert-deftest style-policy-unavailable-formatter-disables-automatic-formatting ()
   (let ((decision
@@ -238,17 +323,74 @@
 (ert-deftest style-policy-shfmt-requires-specific-editorconfig-option ()
   (let ((directory (make-temp-file "style-policy-shfmt" t)))
     (unwind-protect
-        (let ((config (expand-file-name ".editorconfig" directory)))
+        (let ((config (expand-file-name ".editorconfig" directory))
+              (properties (make-hash-table :test #'equal)))
           (with-temp-file config
             (insert "[*.sh]\nindent_style = space\nindent_size = 2\n"))
           (should-not (style-policy--formatter-config
-                       'shfmt directory directory))
+                       'shfmt directory directory properties))
           (with-temp-file config
             (insert "[*.sh]\nindent_size = 2\nbinary_next_line = true\n"))
+          ;; A property in the file does not authorize shfmt unless the
+          ;; EditorConfig resolver says it applies to the current buffer.
+          (should-not (style-policy--formatter-config
+                       'shfmt directory directory properties))
+          (puthash "binary_next_line" "true" properties)
           (should (equal (style-policy--formatter-config
-                          'shfmt directory directory)
+                          'shfmt directory directory properties)
                          config)))
       (delete-directory directory t))))
+
+(ert-deftest style-policy-prettier-dependency-is-not-configuration ()
+  (let ((directory (make-temp-file "style-policy-prettier-config" t)))
+    (unwind-protect
+        (let ((package (expand-file-name "package.json" directory)))
+          (with-temp-file package
+            (insert "{\"devDependencies\":{\"prettier\":\"^3.0.0\"}}\n"))
+          (should-not
+           (style-policy--formatter-config 'prettier directory directory))
+          (with-temp-file package
+            (insert "{\"prettier\":{\"tabWidth\":2},"
+                    "\"devDependencies\":{\"prettier\":\"^3.0.0\"}}\n"))
+          (should (equal
+                   (style-policy--formatter-config
+                    'prettier directory directory)
+                   package)))
+      (delete-directory directory t))))
+
+(ert-deftest style-policy-prettier-uses-nearest-config-of-any-kind ()
+  (let ((root (make-temp-file "style-policy-prettier-root" t)))
+    (unwind-protect
+        (let* ((child (expand-file-name "child" root))
+               (parent-config (expand-file-name ".prettierrc" root))
+               (package (expand-file-name "package.json" child)))
+          (make-directory child)
+          (with-temp-file parent-config (insert "{}\n"))
+          (with-temp-file package (insert "{\"prettier\":{}}\n"))
+          (should (equal
+                   (style-policy--formatter-config 'prettier child root)
+                   package)))
+      (delete-directory root t))))
+
+(ert-deftest style-policy-finds-applicable-isort-config ()
+  (let ((root (make-temp-file "style-policy-isort-root" t)))
+    (unwind-protect
+        (let* ((child (expand-file-name "child" root))
+               (pyproject (expand-file-name "pyproject.toml" child))
+               (parent-config (expand-file-name ".isort.cfg" root)))
+          (make-directory child)
+          (with-temp-file parent-config (insert "[settings]\nprofile=black\n"))
+          (with-temp-file pyproject
+            (insert "[project]\nname = \"example\"\n"))
+          (should (equal
+                   (style-policy--formatter-config 'isort child root)
+                   parent-config))
+          (with-temp-file pyproject
+            (insert "[tool.isort]\nprofile = \"black\"\n"))
+          (should (equal
+                   (style-policy--formatter-config 'isort child root)
+                   pyproject)))
+      (delete-directory root t))))
 
 (ert-deftest style-policy-nixfmt-has-fixed-indentation-style ()
   (should (equal
@@ -310,6 +452,98 @@
             :observation style-policy-test--observed-two-spaces)))
       (style-policy--apply-decision decision)
       (should (= js-indent-level 7)))))
+
+(ert-deftest style-policy-applies-effective-apheleia-pipeline-buffer-locally ()
+  (with-temp-buffer
+    (js-mode)
+    (setq-local apheleia-formatter '(isort black))
+    (setq-local apheleia-mode nil)
+    (let ((style-policy-enable-ws-butler nil)
+          (style-policy-enable-apheleia t)
+          (style-policy-enable-aggressive-indent nil)
+          (file-local-variables-alist
+           '((apheleia-formatter . (isort black))))
+          (decision
+           (style-policy--decide
+            :kind 'external
+            :formatters '(isort black)
+            :formatter-results
+            '((:formatter isort :config nil :style nil)
+              (:formatter black :config "/repo/pyproject.toml"
+               :style (:indent-tabs-mode nil :indent-width 4))))))
+      (cl-letf (((symbol-function 'apheleia-mode)
+                 (lambda (argument)
+                   (setq apheleia-mode (> argument 0)))))
+        (style-policy--capture-baseline)
+        (style-policy--apply-decision decision)
+        (should (eq apheleia-formatter 'black))
+        (should apheleia-mode)
+        (style-policy--restore)
+        (should (equal apheleia-formatter '(isort black)))
+        (should-not apheleia-mode)))))
+
+(ert-deftest style-policy-disabled-apheleia-integration-does-not-inhibit ()
+  (with-temp-buffer
+    (let ((style-policy-enable-apheleia nil)
+          (style-policy-buffer-mode t)
+          (style-policy-current-decision
+           (style-policy--decide :kind 'external)))
+      (should-not (style-policy--apheleia-inhibit-p)))))
+
+(ert-deftest style-policy-refresh-reapplies-from-fixed-baseline ()
+  (with-temp-buffer
+    (js-mode)
+    (setq buffer-file-name "/tmp/style-policy-refresh.js")
+    (setq-local js-indent-level 7)
+    (insert "const value = 1;\n")
+    (let* ((style-policy-enable-ws-butler nil)
+           (style-policy-enable-apheleia nil)
+           (style-policy-enable-aggressive-indent nil)
+           (first
+            (style-policy--decide
+             :kind 'owned
+             :formatter-style
+             '(:indent-tabs-mode nil :indent-width 2 :tab-width 2)))
+           (second (style-policy--decide :kind 'owned))
+           (decisions (list first first second))
+           (contents (buffer-string)))
+      (cl-letf (((symbol-function 'style-policy--discover)
+                 (lambda () (pop decisions))))
+        (style-policy-buffer-mode 1)
+        (should (= js-indent-level 2))
+        (should (equal (buffer-string) contents))
+        ;; Repeated activation must not redefine the baseline as the currently
+        ;; applied state.
+        (style-policy-buffer-mode 1)
+        (should (= js-indent-level 2))
+        (style-policy-refresh)
+        (should (= js-indent-level 7))
+        (should (equal (buffer-string) contents))
+        (style-policy-buffer-mode -1)
+        (should (= js-indent-level 7))
+        (should-not style-policy--baseline-captured)))))
+
+(ert-deftest style-policy-refresh-failure-leaves-baseline ()
+  (with-temp-buffer
+    (js-mode)
+    (setq buffer-file-name "/tmp/style-policy-refresh-error.js")
+    (setq-local js-indent-level 7)
+    (let ((style-policy-enable-ws-butler nil)
+          (style-policy-enable-apheleia nil)
+          (style-policy-enable-aggressive-indent nil)
+          (decision
+           (style-policy--decide
+            :kind 'owned :formatter-style '(:indent-width 2))))
+      (cl-letf (((symbol-function 'style-policy--discover)
+                 (lambda () decision)))
+        (style-policy-buffer-mode 1))
+      (should (= js-indent-level 2))
+      (cl-letf (((symbol-function 'style-policy--discover)
+                 (lambda () (error "discovery failed"))))
+        (should-error (style-policy-refresh)))
+      (should (= js-indent-level 7))
+      (should-not style-policy-current-decision)
+      (style-policy-buffer-mode -1))))
 
 (provide 'style-policy-test)
 ;;; style-policy-test.el ends here

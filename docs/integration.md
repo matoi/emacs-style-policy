@@ -78,6 +78,8 @@ Check at least:
 
 - an owned project with formatter configuration;
 - an owned project without formatter configuration;
+- a multi-formatter pipeline in an owned project;
+- a multi-formatter pipeline partially configured by an external project;
 - an external repository with matching configuration;
 - an external repository without formatter configuration;
 - an external file whose existing indentation conflicts with configuration;
@@ -91,3 +93,16 @@ configuration rather than changing the global policy:
 git config --local emacs.autoFormat true
 git config --local emacs.autoFormat false
 ```
+
+After changing formatter or EditorConfig files, use
+`M-x style-policy-refresh`.  Refresh restores the style settings captured when
+the buffer mode was enabled, then applies a newly discovered decision.  If
+another package or a manual customization should become the new baseline,
+disable and re-enable `style-policy-buffer-mode`.  Restoration affects only
+style settings and managed minor modes, not the text being edited.
+
+For a multi-formatter Apheleia pipeline, `style-policy-explain` shows both the
+configured and effective pipelines.  In an external project, a formatter
+without applicable project configuration, or one that conflicts with reliable
+style observation, is removed buffer-locally.  Owned and non-VCS buffers retain
+the configured pipeline unchanged.

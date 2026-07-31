@@ -19,19 +19,21 @@ When a file is opened, `style-policy`:
 
 1. observes the indentation already used by the file;
 2. reads applicable EditorConfig properties;
-3. discovers the formatter and its project configuration;
+3. discovers the formatter pipeline and project configuration for each step;
 4. classifies the file as non-VCS, owned, or external;
 5. resolves conflicts and applies buffer-local settings; and
 6. enables or disables broad formatting features.
 
 A reliable observation of existing code wins over EditorConfig.  Formatter
-configuration wins in owned projects.  In an external project, a conflict
-between existing code and formatter configuration disables automatic
-formatting so that saving a file does not unexpectedly normalize it.
+configuration wins in owned projects.  In an external project, style-policy
+derives an effective pipeline by retaining only formatters with applicable
+project configuration and removing formatters whose resolved style conflicts
+with reliable observation.  The original formatter order is preserved.
 
 Automatic formatting is enabled by default for owned projects and files
-outside Git.  In an external Git repository it requires applicable formatter
-configuration.  An explicit override always wins.
+outside Git.  In an external Git repository it requires at least one formatter
+to remain in the effective pipeline.  An explicit override bypasses project
+filtering, although a known unavailable formatter still prevents execution.
 
 An `.editorconfig` file alone never authorizes whole-buffer formatting.
 
@@ -57,8 +59,8 @@ Apheleia does not install formatter executables.  Install the tools selected
 by `apheleia-mode-alist`, or provide them through a project environment such
 as envrc/direnv.  `style-policy-explain` reports the command and its
 availability for every formatter in the active pipeline.  A formatter known
-to be unavailable disables automatic formatting rather than failing on each
-save.
+to be unavailable in the effective pipeline disables automatic formatting
+rather than failing on each save.
 
 Prettier may be installed either in the project or as a user-global command.
 style-policy resolves the API module belonging to the selected executable, so
@@ -98,6 +100,14 @@ A directory-local or file-local override can use
 Use `M-x style-policy-explain` to inspect the inputs, conflicts, decision,
 formatter availability, and applied settings for the current buffer.  Use
 `M-x style-policy-refresh` after changing project configuration.
+
+When buffer policy is enabled, style-policy saves the buffer-local style
+settings and managed minor-mode states that existed before it applied a
+decision.  Refresh restores that fixed baseline, rediscovers the current
+policy inputs, and applies a new decision from scratch.  Disabling
+`style-policy-buffer-mode` restores the same baseline.  This process never
+changes buffer contents.  To adopt settings changed by another package or by
+the user as a new baseline, disable and re-enable the buffer mode.
 
 ## Development
 

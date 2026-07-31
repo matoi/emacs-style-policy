@@ -212,8 +212,9 @@ formatting on and nil forces it off.")
 (cl-defstruct (style-policy-decision
                (:constructor style-policy--make-decision))
   "A resolved editing and formatting decision."
-  root kind override observation editorconfig formatter formatter-config
-  formatter-style formatter-statuses conflicts auto-format reason
+  root kind override observation editorconfig formatters effective-formatters
+  formatter-results formatter formatter-config formatter-style
+  formatter-statuses conflicts auto-format reason
   indent-tabs-mode indent-width tab-width indent-sources
   trim-trailing-whitespace)
 
@@ -222,6 +223,7 @@ formatting on and nil forces it off.")
 
 (defvar-local style-policy--original-variables nil)
 (defvar-local style-policy--original-modes nil)
+(defvar-local style-policy--baseline-captured nil)
 (defvar-local style-policy--applying nil)
 (defvar style-policy--enabled-editorconfig nil)
 (defvar style-policy--original-apheleia-stylua-command nil)
@@ -233,6 +235,8 @@ formatting on and nil forces it off.")
 (defvar dtrt-indent-min-matching-indentations)
 (defvar dtrt-indent-max-lines)
 (defvar apheleia-formatters)
+(defvar apheleia-formatter)
+(defvar apheleia-mode)
 
 (defun style-policy--plist-has-p (plist property)
   "Determine whether PLIST has PROPERTY, including a nil value."
@@ -262,30 +266,109 @@ Each member of SOURCES is a cons cell of a source symbol and a plist."
         (throw 'found (cons (plist-get (cdr source) property) (car source)))))))
 
 (cl-defun style-policy--decide
-    (&key root kind (override 'auto) observation editorconfig formatter
-          formatter-config formatter-style formatter-statuses)
+    (&key root kind (override 'auto) observation editorconfig formatters
+          formatter-results formatter formatter-config formatter-style
+          formatter-statuses)
   "Resolve a side-effect-free style decision.
 
 ROOT and KIND identify the project.  OVERRIDE controls automatic formatting.
-OBSERVATION, EDITORCONFIG, FORMATTER, FORMATTER-CONFIG, and FORMATTER-STYLE are
-the discovered style inputs.  FORMATTER-STATUSES describes whether every
-formatter in the active pipeline can be invoked."
+OBSERVATION and EDITORCONFIG describe the discovered style.  FORMATTERS is the
+user-selected pipeline, and FORMATTER-RESULTS describes project configuration,
+style, and availability for each member.  The singular FORMATTER arguments are
+accepted for compatibility with callers constructing a one-formatter input."
   (let* ((reliable (style-policy--reliable-observation-p observation))
          (observed-style (and reliable observation))
          (editor-conflicts
           (and reliable
                (style-policy--style-conflicts observation editorconfig)))
-         (formatter-conflicts
-          (and reliable formatter-style
-               (style-policy--style-conflicts observation formatter-style)))
          (forced-on (eq override t))
          (forced-off (null override))
+         (configured-formatters
+          (or formatters (and formatter (list formatter))))
+         (results
+          (or formatter-results
+              (mapcar
+               (lambda (candidate)
+                 (list
+                  :formatter candidate
+                  :config (and (eq candidate formatter) formatter-config)
+                  :style (and (eq candidate formatter) formatter-style)
+                  :status
+                  (seq-find
+                   (lambda (status)
+                     (eq (plist-get status :formatter) candidate))
+                   formatter-statuses)))
+               configured-formatters)))
+         (results-with-conflicts
+          (mapcar
+           (lambda (result)
+             (let ((copy (copy-sequence result)))
+               (plist-put
+                copy :conflicts
+                (and reliable
+                     (plist-get result :style)
+                     (style-policy--style-conflicts
+                      observation (plist-get result :style))))))
+           results))
+         (effective-formatters
+          (cond
+           (forced-off nil)
+           ((or forced-on (memq kind '(owned non-vcs)))
+            configured-formatters)
+           ((eq kind 'external)
+            (cl-loop
+             for result in results-with-conflicts
+             when (and (plist-get result :config)
+                       (null (plist-get result :conflicts)))
+             collect (plist-get result :formatter)))))
+         (resolved-results
+          (mapcar
+           (lambda (result)
+             (let* ((copy (copy-sequence result))
+                    (candidate (plist-get result :formatter))
+                    (included (memq candidate effective-formatters))
+                    (exclusion-reason
+                     (cond
+                      (included nil)
+                      (forced-off 'explicitly-disabled)
+                      ((and (eq kind 'external)
+                            (null (plist-get result :config)))
+                       'no-applicable-project-configuration)
+                      ((and (eq kind 'external)
+                            (plist-get result :conflicts))
+                       'conflicts-with-existing-code)
+                      (t 'not-selected))))
+               (setq copy (plist-put copy :included (and included t)))
+               (plist-put copy :reason exclusion-reason)))
+           results-with-conflicts))
+         (effective-statuses
+          (delq
+           nil
+           (mapcar
+            (lambda (candidate)
+              (let ((result
+                     (seq-find
+                      (lambda (item)
+                        (eq (plist-get item :formatter) candidate))
+                      resolved-results)))
+                (or (plist-get result :status)
+                    (seq-find
+                     (lambda (status)
+                       (eq (plist-get status :formatter) candidate))
+                     formatter-statuses))))
+            effective-formatters)))
          (unavailable
           (seq-find (lambda (status)
                       (eq (plist-get status :available) nil))
-                    formatter-statuses))
+                    effective-statuses))
          (external-conflict
-          (and (eq kind 'external) formatter-config formatter-conflicts))
+          (and
+           (eq kind 'external)
+           (seq-some
+            (lambda (result)
+              (and (plist-get result :config)
+                   (plist-get result :conflicts)))
+            resolved-results)))
          (auto-format
           (cond
            (unavailable nil)
@@ -293,7 +376,7 @@ formatter in the active pipeline can be invoked."
            (forced-off nil)
            ((memq kind '(owned non-vcs)) t)
            ((eq kind 'external)
-            (and formatter formatter-config (not external-conflict)))
+            (and effective-formatters t))
            (t nil)))
          (reason
           (cond
@@ -302,20 +385,39 @@ formatter in the active pipeline can be invoked."
            (forced-off 'explicitly-disabled)
            ((eq kind 'owned) 'owned-project)
            ((eq kind 'non-vcs) 'outside-git)
-           (external-conflict 'formatter-conflicts-with-existing-code)
-           ((and (eq kind 'external) formatter-config)
+           ((and (eq kind 'external) effective-formatters)
             'external-project-with-formatter-config)
+           (external-conflict 'formatter-conflicts-with-existing-code)
            ((eq kind 'external) 'external-project-without-formatter-config)
            (t 'unsupported-context)))
          (formatter-first
-          (or forced-on (memq kind '(owned non-vcs))))
+          (memq kind '(owned non-vcs)))
+         (effective-formatter
+          (style-policy--principal-formatter effective-formatters))
+         (fallback-formatter
+          (or formatter
+              (style-policy--principal-formatter configured-formatters)))
+         (resolved-formatter (or effective-formatter fallback-formatter))
+         (resolved-result
+          (seq-find
+           (lambda (result)
+             (eq (plist-get result :formatter) resolved-formatter))
+           resolved-results))
+         (resolved-config
+          (if resolved-result
+              (plist-get resolved-result :config)
+            formatter-config))
+         (resolved-style
+          (if resolved-result
+              (plist-get resolved-result :style)
+            formatter-style))
          (sources
           (if formatter-first
-              `((formatter . ,formatter-style)
+              `((formatter . ,resolved-style)
                 (observation . ,observed-style)
                 (editorconfig . ,editorconfig))
             `((observation . ,observed-style)
-              (formatter . ,formatter-style)
+              (formatter . ,resolved-style)
               (editorconfig . ,editorconfig))))
          (tabs (style-policy--first-property :indent-tabs-mode sources))
          (width (style-policy--first-property :indent-width sources))
@@ -334,16 +436,20 @@ formatter in the active pipeline can be invoked."
            (mapcar (lambda (property)
                      (list :between 'observation 'formatter
                            :property property))
-                   formatter-conflicts))))
+                   (and resolved-result
+                        (plist-get resolved-result :conflicts))))))
     (style-policy--make-decision
      :root root
      :kind kind
      :override override
      :observation observation
      :editorconfig editorconfig
-     :formatter formatter
-     :formatter-config formatter-config
-     :formatter-style formatter-style
+     :formatters configured-formatters
+     :effective-formatters effective-formatters
+     :formatter-results resolved-results
+     :formatter resolved-formatter
+     :formatter-config resolved-config
+     :formatter-style resolved-style
      :formatter-statuses formatter-statuses
      :conflicts conflicts
      :auto-format auto-format
@@ -640,6 +746,7 @@ Do not search above BOUNDARY when it is non-nil."
     ('prettier "prettier")
     ('black "black")
     ('ruff "ruff")
+    ('isort "isort")
     ('clang-format style-policy-clang-format-program)
     ('rustfmt "rustfmt")
     ('gofmt "gofmt")
@@ -704,6 +811,7 @@ Do not search above BOUNDARY when it is non-nil."
      ((string-prefix-p "prettier" name) 'prettier)
      ((string-match-p "\\`black\\(?:-macchiato\\)?\\'" name) 'black)
      ((string-prefix-p "ruff" name) 'ruff)
+     ((string-match-p "\\`isort\\'" name) 'isort)
      ((string-match-p "clang-format" name) 'clang-format)
      ((string-match-p "rustfmt" name) 'rustfmt)
      ((string-match-p "gofmt" name) 'gofmt)
@@ -756,19 +864,71 @@ Accept files named in NAMES, or FILENAME when it matches REGEXP."
                        (style-policy--file-matches-p candidate regexp))
               (throw 'found candidate)))))))
 
-(defun style-policy--formatter-config (formatter directory boundary)
+(defun style-policy--json-file-has-key-p (file key)
+  "Return non-nil when JSON object in FILE has a top-level KEY."
+  (when (file-readable-p file)
+    (condition-case nil
+        (with-temp-buffer
+          (insert-file-contents file)
+          (let ((object (json-parse-buffer :object-type 'hash-table))
+                (missing (make-symbol "missing")))
+            (and (hash-table-p object)
+                 (not (eq (gethash key object missing) missing)))))
+      (error nil))))
+
+(defun style-policy--prettier-config (directory boundary)
+  "Find the nearest Prettier configuration from DIRECTORY through BOUNDARY."
+  (catch 'found
+    (dolist (parent (style-policy--parents directory boundary))
+      (dolist (name
+               '(".prettierrc" ".prettierrc.json" ".prettierrc.yml"
+                 ".prettierrc.yaml" ".prettierrc.json5" ".prettierrc.toml"
+                 ".prettierrc.js" ".prettierrc.cjs" ".prettierrc.mjs"
+                 ".prettierrc.ts" ".prettierrc.cts" ".prettierrc.mts"
+                 "prettier.config.js" "prettier.config.cjs"
+                 "prettier.config.mjs" "prettier.config.ts"
+                 "prettier.config.cts" "prettier.config.mts"))
+        (let ((candidate (expand-file-name name parent)))
+          (when (file-regular-p candidate)
+            (throw 'found candidate))))
+      (let ((package (expand-file-name "package.json" parent)))
+        (when (and (file-regular-p package)
+                   (style-policy--json-file-has-key-p package "prettier"))
+          (throw 'found package))))))
+
+(defun style-policy--shfmt-editorconfig-p (properties)
+  "Return non-nil when applicable EditorConfig PROPERTIES configure shfmt."
+  (seq-some
+   (lambda (property)
+     (style-policy--editorconfig-value properties property))
+   '(shell_variant simplify binary_next_line switch_case_indent
+     space_redirects keep_padding function_next_line minify)))
+
+(defun style-policy--isort-config (directory boundary)
+  "Find the nearest isort configuration from DIRECTORY through BOUNDARY."
+  (catch 'found
+    (dolist (parent (style-policy--parents directory boundary))
+      (let ((dedicated (expand-file-name ".isort.cfg" parent)))
+        (when (file-regular-p dedicated)
+          (throw 'found dedicated)))
+      (dolist (candidate-and-regexp
+               '(("pyproject.toml"
+                  . "^[[:space:]]*\\[tool\\.isort\\][[:space:]]*$")
+                 ("setup.cfg" . "^[[:space:]]*\\[isort\\][[:space:]]*$")
+                 ("tox.ini" . "^[[:space:]]*\\[isort\\][[:space:]]*$")))
+        (let ((candidate
+               (expand-file-name (car candidate-and-regexp) parent)))
+          (when (and
+                 (file-regular-p candidate)
+                 (style-policy--file-matches-p
+                  candidate (cdr candidate-and-regexp)))
+            (throw 'found candidate)))))))
+
+(defun style-policy--formatter-config
+    (formatter directory boundary &optional editorconfig-properties)
   "Find FORMATTER configuration from DIRECTORY through BOUNDARY."
   (pcase (style-policy--formatter-family formatter)
-    ('prettier
-     (style-policy--find-matching-config
-      directory boundary
-      '(".prettierrc" ".prettierrc.json" ".prettierrc.yml"
-        ".prettierrc.yaml" ".prettierrc.json5" ".prettierrc.toml"
-        ".prettierrc.js" ".prettierrc.cjs" ".prettierrc.mjs"
-        ".prettierrc.ts" ".prettierrc.cts" ".prettierrc.mts"
-        "prettier.config.js" "prettier.config.cjs" "prettier.config.mjs"
-        "prettier.config.ts" "prettier.config.cts" "prettier.config.mts")
-      "package.json" "\"prettier\"[[:space:]]*:"))
+    ('prettier (style-policy--prettier-config directory boundary))
     ('black
      (style-policy--find-matching-config
       directory boundary nil "pyproject.toml"
@@ -777,16 +937,18 @@ Accept files named in NAMES, or FILENAME when it matches REGEXP."
      (style-policy--find-matching-config
       directory boundary '("ruff.toml" ".ruff.toml") "pyproject.toml"
       "^[[:space:]]*\\[tool\\.ruff\\(?:\\.format\\)?\\][[:space:]]*$"))
+    ('isort (style-policy--isort-config directory boundary))
     ('clang-format
      (style-policy--find-named-config
       directory boundary '(".clang-format" "_clang-format")))
     ('shfmt
      ;; A generic EditorConfig file still does not authorize formatting.
-     ;; Treat it as shfmt configuration only when it contains an option that
-     ;; is specific to shfmt rather than generic indentation metadata.
-     (style-policy--find-matching-config
-      directory boundary nil ".editorconfig"
-      "^[[:space:]]*\\(shell_variant\\|simplify\\|binary_next_line\\|switch_case_indent\\|space_redirects\\|keep_padding\\|function_next_line\\|minify\\)[[:space:]]*="))
+     ;; Require a shfmt-only property resolved for the current file, then find
+     ;; the contributing configuration for diagnostics.
+     (and (style-policy--shfmt-editorconfig-p editorconfig-properties)
+          (style-policy--find-matching-config
+           directory boundary nil ".editorconfig"
+           "^[[:space:]]*\\(shell_variant\\|simplify\\|binary_next_line\\|switch_case_indent\\|space_redirects\\|keep_padding\\|function_next_line\\|minify\\)[[:space:]]*=")))
     ('rustfmt
      (style-policy--find-named-config
       directory boundary '("rustfmt.toml" ".rustfmt.toml")))
@@ -946,6 +1108,7 @@ EDITORCONFIG is the already resolved generic EditorConfig style."
      (and config (style-policy--clang-format-style file directory)))
     ('black '(:indent-tabs-mode nil :indent-width 4 :tab-width 4))
     ('ruff '(:indent-tabs-mode nil :indent-width 4 :tab-width 4))
+    ('isort nil)
     ('rustfmt (and config (style-policy--rustfmt-style config)))
     ('gofmt '(:indent-tabs-mode t :indent-width 8 :tab-width 8))
     ('shfmt
@@ -956,10 +1119,17 @@ EDITORCONFIG is the already resolved generic EditorConfig style."
     (_ nil)))
 
 (defun style-policy--principal-formatter (formatters)
-  "Return the first recognized formatter from FORMATTERS.
+  "Return the formatter that best represents indentation in FORMATTERS.
 
-If no formatter has a configuration adapter, return the first formatter."
-  (or (seq-find #'style-policy--formatter-family formatters)
+Prefer a formatter with an indentation-style adapter.  If none has one,
+return the first recognized formatter, then the first formatter."
+  (or (seq-find
+       (lambda (formatter)
+         (memq (style-policy--formatter-family formatter)
+               '(prettier black ruff clang-format rustfmt gofmt shfmt
+                 stylua nixfmt)))
+       formatters)
+      (seq-find #'style-policy--formatter-family formatters)
       (car formatters)))
 
 (defun style-policy--explicit-buffer-override (root)
@@ -978,21 +1148,30 @@ If no formatter has a configuration adapter, return the first formatter."
          (editorconfig (style-policy--editorconfig-style properties))
          (observation (style-policy--observe))
          (formatters (style-policy--active-formatters))
-         (formatter (style-policy--principal-formatter formatters))
          (formatter-statuses
           (style-policy--formatter-statuses formatters directory root))
-         (config (and formatter
-                      (style-policy--formatter-config
-                       formatter directory root)))
-         (formatter-style
-         (and formatter
-               (style-policy--formatter-style
-                formatter config file directory editorconfig)))
+         (formatter-results
+          (mapcar
+           (lambda (formatter)
+             (let* ((config
+                     (style-policy--formatter-config
+                      formatter directory root properties))
+                    (style
+                     (style-policy--formatter-style
+                      formatter config file directory editorconfig))
+                    (status
+                     (seq-find
+                      (lambda (candidate)
+                        (eq (plist-get candidate :formatter) formatter))
+                      formatter-statuses)))
+               (list :formatter formatter :config config :style style
+                     :status status)))
+           formatters))
          (override (style-policy--explicit-buffer-override root)))
     (style-policy--decide
      :root root :kind kind :override override :observation observation
-     :editorconfig editorconfig :formatter formatter
-     :formatter-config config :formatter-style formatter-style
+     :editorconfig editorconfig :formatters formatters
+     :formatter-results formatter-results
      :formatter-statuses formatter-statuses)))
 
 (defun style-policy--file-local-variable-p (variable)
@@ -1013,6 +1192,14 @@ If no formatter has a configuration adapter, return the first formatter."
   (unless (style-policy--file-local-variable-p variable)
     (style-policy--remember-variable variable)
     (set (make-local-variable variable) value)))
+
+(defun style-policy--set-policy-local (variable value)
+  "Set policy-owned VARIABLE buffer-locally to VALUE.
+
+Unlike generic style variables, integration control variables must be
+overridden even when their baseline came from file or directory locals."
+  (style-policy--remember-variable variable)
+  (set (make-local-variable variable) value))
 
 (defun style-policy--indent-variables ()
   "Return indentation variables applicable to the current major mode."
@@ -1037,6 +1224,30 @@ If no formatter has a configuration adapter, return the first formatter."
              (not (style-policy--file-local-variable-p mode)))
     (style-policy--remember-mode mode)
     (funcall mode (if enabled 1 -1))))
+
+(defun style-policy--capture-baseline ()
+  "Capture style settings before style-policy changes the current buffer."
+  (setq style-policy--original-variables nil
+        style-policy--original-modes nil)
+  (dolist (variable
+           (append '(indent-tabs-mode tab-width)
+                   (style-policy--indent-variables)
+                   (and (boundp 'apheleia-formatter)
+                        '(apheleia-formatter))
+                   (and (boundp 'apheleia-formatters-respect-indent-level)
+                        '(apheleia-formatters-respect-indent-level))))
+    (style-policy--remember-variable variable))
+  (when (and style-policy-enable-ws-butler
+             (fboundp 'ws-butler-mode))
+    (style-policy--remember-mode 'ws-butler-mode))
+  (when (and style-policy-enable-apheleia
+             (fboundp 'apheleia-mode))
+    (style-policy--remember-mode 'apheleia-mode))
+  (when (and style-policy-enable-aggressive-indent
+             (style-policy--aggressive-indent-applicable-p)
+             (fboundp 'aggressive-indent-mode))
+    (style-policy--remember-mode 'aggressive-indent-mode))
+  (setq style-policy--baseline-captured t))
 
 (defun style-policy--aggressive-indent-applicable-p ()
   "Return non-nil when aggressive-indent is governed in this buffer."
@@ -1064,6 +1275,14 @@ If no formatter has a configuration adapter, return the first formatter."
        (style-policy-decision-trim-trailing-whitespace decision)))
     (when (and style-policy-enable-apheleia
                (fboundp 'apheleia-mode))
+      (when (boundp 'apheleia-formatter)
+        (let ((effective
+               (style-policy-decision-effective-formatters decision)))
+          (style-policy--set-policy-local
+           'apheleia-formatter
+           (if (and effective (null (cdr effective)))
+               (car effective)
+             effective))))
       (when (boundp 'apheleia-formatters-respect-indent-level)
         (style-policy--set-local
          'apheleia-formatters-respect-indent-level
@@ -1082,8 +1301,11 @@ If no formatter has a configuration adapter, return the first formatter."
        'aggressive-indent-mode
        (style-policy-decision-auto-format decision)))))
 
-(defun style-policy--restore ()
-  "Restore buffer state saved before style-policy changed it."
+(defun style-policy--restore-baseline ()
+  "Restore style settings captured when style-policy was enabled.
+
+This changes buffer-local settings and managed minor modes, but never buffer
+contents.  The captured baseline remains available for another application."
   (let ((style-policy--applying t))
     (dolist (entry style-policy--original-variables)
       (pcase-let ((`(,variable ,was-local ,value) entry))
@@ -1093,9 +1315,18 @@ If no formatter has a configuration adapter, return the first formatter."
     (dolist (entry style-policy--original-modes)
       (when (fboundp (car entry))
         (funcall (car entry) (if (cdr entry) 1 -1))))
-    (setq style-policy--original-variables nil
-          style-policy--original-modes nil
-          style-policy-current-decision nil)))
+    (setq style-policy-current-decision nil)))
+
+(defun style-policy--forget-baseline ()
+  "Forget the style settings captured for the current buffer."
+  (setq style-policy--original-variables nil
+        style-policy--original-modes nil
+        style-policy--baseline-captured nil))
+
+(defun style-policy--restore ()
+  "Restore and forget state saved before style-policy changed it."
+  (style-policy--restore-baseline)
+  (style-policy--forget-baseline))
 
 ;;;###autoload
 (defun style-policy-refresh ()
@@ -1104,8 +1335,16 @@ If no formatter has a configuration adapter, return the first formatter."
   (when (and buffer-file-name
              (not (file-remote-p buffer-file-name))
              (not style-policy--applying))
-    (setq style-policy-current-decision (style-policy--discover))
-    (style-policy--apply-decision style-policy-current-decision)
+    (unless style-policy--baseline-captured
+      (style-policy--capture-baseline))
+    (style-policy--restore-baseline)
+    (condition-case error-data
+        (let ((decision (style-policy--discover)))
+          (style-policy--apply-decision decision)
+          (setq style-policy-current-decision decision))
+      (error
+       (style-policy--restore-baseline)
+       (signal (car error-data) (cdr error-data))))
     (when (called-interactively-p 'interactive)
       (message "style-policy: %s (%s)"
                (if (style-policy-decision-auto-format
@@ -1123,7 +1362,8 @@ If no formatter has a configuration adapter, return the first formatter."
 
 (defun style-policy--apheleia-inhibit-p ()
   "Prevent global Apheleia from contradicting the current decision."
-  (and (bound-and-true-p style-policy-buffer-mode)
+  (and style-policy-enable-apheleia
+       (bound-and-true-p style-policy-buffer-mode)
        style-policy-current-decision
        (not (style-policy-decision-auto-format
              style-policy-current-decision))))
@@ -1162,10 +1402,10 @@ If no formatter has a configuration adapter, return the first formatter."
   (when style-policy-enable-ws-butler (require 'ws-butler nil t))
   (when style-policy-enable-apheleia
     (when (require 'apheleia nil t)
-      (style-policy--adjust-apheleia-formatters)))
-  (when (boundp 'apheleia-inhibit-functions)
-    (add-hook 'apheleia-inhibit-functions
-              #'style-policy--apheleia-inhibit-p))
+      (style-policy--adjust-apheleia-formatters))
+    (when (boundp 'apheleia-inhibit-functions)
+      (add-hook 'apheleia-inhibit-functions
+                #'style-policy--apheleia-inhibit-p)))
   (when style-policy-enable-aggressive-indent
     (require 'aggressive-indent nil t)))
 
@@ -1196,7 +1436,12 @@ If no formatter has a configuration adapter, return the first formatter."
   "Apply context-aware style policy to the current buffer."
   :lighter " StylePolicy"
   (if style-policy-buffer-mode
-      (style-policy-refresh)
+      (progn
+        ;; Globalized minor modes may request activation more than once.
+        ;; Preserve the original baseline until an actual disable/enable cycle.
+        (unless style-policy--baseline-captured
+          (style-policy--capture-baseline))
+        (style-policy-refresh))
     (style-policy--restore)))
 
 ;;;###autoload
@@ -1228,6 +1473,20 @@ If no formatter has a configuration adapter, return the first formatter."
                        (or (style-policy-decision-root decision) "none")))
         (princ (format "Override:           %s\n"
                        (style-policy-decision-override decision)))
+        (princ (format "Configured pipeline:%s\n"
+                       (if-let
+                           ((formatters
+                             (style-policy-decision-formatters decision)))
+                           (format " %s"
+                                   (mapconcat #'symbol-name formatters " -> "))
+                         " none")))
+        (princ (format "Effective pipeline: %s\n"
+                       (if-let
+                           ((formatters
+                             (style-policy-decision-effective-formatters
+                              decision)))
+                           (mapconcat #'symbol-name formatters " -> ")
+                         "none")))
         (princ (format "Formatter:          %s\n"
                        (or (style-policy-decision-formatter decision) "none")))
         (princ (format "Formatter config:   %s\n"
@@ -1255,6 +1514,8 @@ If no formatter has a configuration adapter, return the first formatter."
         (pp (style-policy-decision-editorconfig decision))
         (princ "\nFormatter style:\n")
         (pp (style-policy-decision-formatter-style decision))
+        (princ "\nFormatter pipeline details:\n")
+        (pp (style-policy-decision-formatter-results decision))
         (princ "\nConflicts:\n")
         (pp (style-policy-decision-conflicts decision))))))
 
