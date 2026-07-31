@@ -36,6 +36,10 @@ to remain in the effective pipeline.  An explicit override bypasses project
 filtering, although a known unavailable formatter still prevents execution.
 
 An `.editorconfig` file alone never authorizes whole-buffer formatting.
+Project configuration is currently recognized for Prettier, Black, Ruff,
+isort, clang-format, shfmt, rustfmt, StyLua, Biome, dprint, Taplo, RuboCop,
+and mix format.  Formatters without an explicit project configuration format
+are available in owned projects but require an override in external projects.
 
 ## Installation
 
@@ -114,6 +118,12 @@ the user as a new baseline, disable and re-enable the buffer mode.
 ```sh
 make test
 make check
+```
+
+To exercise the integration against a real Apheleia checkout:
+
+```sh
+make test-apheleia APHELEIA_DIR=/path/to/apheleia
 ```
 
 See [docs/integration.md](docs/integration.md) when replacing independent

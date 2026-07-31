@@ -752,7 +752,12 @@ Do not search above BOUNDARY when it is non-nil."
     ('gofmt "gofmt")
     ('shfmt "shfmt")
     ('stylua "stylua")
-    ('nixfmt "nixfmt")))
+    ('nixfmt "nixfmt")
+    ('biome "biome")
+    ('dprint "dprint")
+    ('taplo "taplo")
+    ('rubocop "rubocop")
+    ('mix-format "mix")))
 
 (defun style-policy--formatter-status (formatter directory boundary)
   "Describe whether FORMATTER can run from DIRECTORY within BOUNDARY."
@@ -818,6 +823,11 @@ Do not search above BOUNDARY when it is non-nil."
      ((string-match-p "shfmt" name) 'shfmt)
      ((string-match-p "stylua" name) 'stylua)
      ((string-match-p "nixfmt" name) 'nixfmt)
+     ((string-match-p "\\`biome\\'" name) 'biome)
+     ((string-match-p "\\`dprint\\'" name) 'dprint)
+     ((string-match-p "\\`taplo\\'" name) 'taplo)
+     ((string-match-p "\\`rubocop\\'" name) 'rubocop)
+     ((string-match-p "\\`mix-format\\'" name) 'mix-format)
      ((string-match-p "lisp-indent" name) 'lisp-indent))))
 
 (defun style-policy--parents (directory boundary)
@@ -955,6 +965,22 @@ Accept files named in NAMES, or FILENAME when it matches REGEXP."
     ('stylua
      (style-policy--find-named-config
       directory boundary '("stylua.toml" ".stylua.toml")))
+    ('biome
+     (style-policy--find-named-config
+      directory boundary '("biome.json" "biome.jsonc")))
+    ('dprint
+     (style-policy--find-named-config
+      directory boundary
+      '("dprint.json" "dprint.jsonc" ".dprint.json" ".dprint.jsonc")))
+    ('taplo
+     (style-policy--find-named-config
+      directory boundary '("taplo.toml" ".taplo.toml")))
+    ('rubocop
+     (style-policy--find-named-config
+      directory boundary '(".rubocop.yml")))
+    ('mix-format
+     (style-policy--find-named-config
+      directory boundary '(".formatter.exs")))
     (_ nil)))
 
 (defun style-policy--json-object-style (object)

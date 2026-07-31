@@ -392,6 +392,35 @@
                    pyproject)))
       (delete-directory root t))))
 
+(ert-deftest style-policy-finds-explicit-formatter-configs ()
+  (let ((root (make-temp-file "style-policy-formatter-configs" t)))
+    (unwind-protect
+        (let ((cases
+               '((biome "biome.jsonc")
+                 (dprint ".dprint.json")
+                 (taplo ".taplo.toml")
+                 (rubocop ".rubocop.yml")
+                 (mix-format ".formatter.exs"))))
+          (dolist (case cases)
+            (let* ((formatter (car case))
+                   (config (expand-file-name (cadr case) root)))
+              (with-temp-file config (insert "{}\n"))
+              (should
+               (equal
+                (style-policy--formatter-config formatter root root)
+                config))
+              (delete-file config))))
+      (delete-directory root t))))
+
+(ert-deftest style-policy-new-formatter-adapters-have-fallback-programs ()
+  (dolist (case '((biome . "biome")
+                  (dprint . "dprint")
+                  (taplo . "taplo")
+                  (rubocop . "rubocop")
+                  (mix-format . "mix")))
+    (should (equal (style-policy--fallback-formatter-program (car case))
+                   (cdr case)))))
+
 (ert-deftest style-policy-nixfmt-has-fixed-indentation-style ()
   (should (equal
            (style-policy--formatter-style
