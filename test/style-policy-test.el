@@ -454,18 +454,22 @@
                    pyproject)))
       (delete-directory directory t))))
 
-(ert-deftest style-policy-fallback-observer-requires-strong-evidence ()
+(ert-deftest style-policy-dtrt-observer-requires-strong-evidence ()
   (with-temp-buffer
+    (js-mode)
     (dotimes (_ 10)
       (insert "  first\n    second\n"))
-    (let ((observation (style-policy--fallback-observation)))
+    (let ((observation (style-policy--dtrt-observation)))
       (should (plist-get observation :reliable))
       (should (= (plist-get observation :indent-width) 2))
+      (should (eq (plist-get observation :engine) 'dtrt-indent))
       (should-not (plist-get observation :indent-tabs-mode))))
   (with-temp-buffer
+    (js-mode)
     (insert "  only-one-line\n")
-    (let ((observation (style-policy--fallback-observation)))
-      (should-not (plist-get observation :reliable)))))
+    (let ((observation (style-policy--dtrt-observation)))
+      (should-not (plist-get observation :reliable))
+      (should (stringp (plist-get observation :rejection))))))
 
 (ert-deftest style-policy-does-not-override-explicit-indentation-variable ()
   (with-temp-buffer

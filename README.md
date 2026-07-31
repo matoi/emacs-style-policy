@@ -55,9 +55,11 @@ Put the repository on `load-path`, then enable the global mode:
 (style-policy-mode 1)
 ```
 
-The integrations with EditorConfig, dtrt-indent, Apheleia,
-aggressive-indent, and ws-butler are optional.  When an integration package
-is installed, `style-policy` loads and coordinates it.
+dtrt-indent 1.26 or newer is a required dependency and supplies indentation
+observations.
+The integrations with EditorConfig, Apheleia, aggressive-indent, and
+ws-butler are optional.  When an optional integration package is installed,
+`style-policy` loads and coordinates it.
 
 Apheleia does not install formatter executables.  Install the tools selected
 by `apheleia-mode-alist`, or provide them through a project environment such
@@ -73,13 +75,13 @@ StyLua, the uncustomized Apheleia command is augmented with the current file
 path and parent-directory search so that formatter execution and policy
 discovery use the same `stylua.toml`.
 
-For dtrt-indent, conservative defaults suitable for overriding declared
-configuration can be enabled with:
+style-policy invokes dtrt-indent's diagnostic engine without enabling
+`dtrt-indent-mode` and binds conservative observation thresholds:
 
 ```elisp
-(setq dtrt-indent-min-relevant-lines 20
-      dtrt-indent-min-quality 95.0
-      dtrt-indent-min-matching-indentations 2)
+(setq style-policy-observation-min-relevant-lines 5
+      style-policy-observation-min-quality 95.0
+      style-policy-observation-min-distinct-levels 2)
 ```
 
 ## Overrides
@@ -118,7 +120,17 @@ the user as a new baseline, disable and re-enable the buffer mode.
 ```sh
 make test
 make check
+make observation-corpus
+make observation-check
 ```
+
+`make observation-corpus` compares the 5, 10, and 20 relevant-line
+thresholds against the configured multi-language corpus, reports inference
+errors and rejection reasons, and prints coverage, precision, and average
+runtime.  `make observation-check` additionally fails on an incorrect
+inference.  See
+[docs/observation-evaluation.md](docs/observation-evaluation.md) for the
+corpus setup and recorded baseline.
 
 To exercise the integration against a real Apheleia checkout:
 

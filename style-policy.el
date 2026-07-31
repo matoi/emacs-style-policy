@@ -5,7 +5,7 @@
 ;; Author: Matoi
 ;; URL: https://github.com/matoi/emacs-style-policy
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1"))
+;; Package-Requires: ((emacs "29.1") (dtrt-indent "1.26"))
 ;; Keywords: convenience, tools
 
 ;; This file is not part of GNU Emacs.
@@ -35,9 +35,18 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'dtrt-indent)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+
+(dolist (function
+         '(dtrt-indent--search-hook-mapping
+           dtrt-indent--calc-histogram
+           dtrt-indent--analyze))
+  (unless (fboundp function)
+    (error "style-policy requires dtrt-indent 1.26 or newer: missing %s"
+           function)))
 
 (defgroup style-policy nil
   "Context-aware editing and formatting policy."
@@ -91,7 +100,7 @@ without an origin remote."
   :type '(repeat symbol)
   :group 'style-policy)
 
-(defcustom style-policy-observation-min-relevant-lines 20
+(defcustom style-policy-observation-min-relevant-lines 5
   "Minimum number of indented lines required for a reliable observation."
   :type 'integer
   :group 'style-policy)
@@ -108,16 +117,6 @@ without an origin remote."
 
 (defcustom style-policy-observation-max-lines 5000
   "Maximum number of lines inspected in one buffer."
-  :type 'integer
-  :group 'style-policy)
-
-(defcustom style-policy-observation-min-offset 2
-  "Smallest indentation width considered by the fallback observer."
-  :type 'integer
-  :group 'style-policy)
-
-(defcustom style-policy-observation-max-offset 8
-  "Largest indentation width considered by the fallback observer."
   :type 'integer
   :group 'style-policy)
 
@@ -228,12 +227,6 @@ formatting on and nil forces it off.")
 (defvar style-policy--enabled-editorconfig nil)
 (defvar style-policy--original-apheleia-stylua-command nil)
 
-;; These are dynamically bound while calling dtrt-indent internals.  Declaring
-;; them keeps byte compilation independent of whether dtrt-indent is installed.
-(defvar dtrt-indent-min-relevant-lines)
-(defvar dtrt-indent-min-quality)
-(defvar dtrt-indent-min-matching-indentations)
-(defvar dtrt-indent-max-lines)
 (defvar apheleia-formatters)
 (defvar apheleia-formatter)
 (defvar apheleia-mode)
@@ -599,118 +592,40 @@ accepted for compatibility with callers constructing a one-formatter input."
             (editorconfig-call-get-properties-function buffer-file-name)
           (error nil)))))
 
-(defun style-policy--indentation-prefix ()
-  "Return the whitespace prefix on the current line."
-  (buffer-substring-no-properties
-   (line-beginning-position)
-   (progn (back-to-indentation) (point))))
-
-(defun style-policy--fallback-observation ()
-  "Conservatively observe indentation in the current buffer.
-
-This fallback is used when dtrt-indent diagnostic internals are unavailable."
-  (save-excursion
-    (goto-char (point-min))
-    (let ((line-count 0)
-          (indents nil)
-          (hard-tabs 0)
-          (soft-tabs 0))
-      (while (and (< line-count style-policy-observation-max-lines)
-                  (not (eobp)))
-        (setq line-count (1+ line-count))
-        (let ((prefix (style-policy--indentation-prefix)))
-          (unless (or (string-empty-p prefix)
-                      (looking-at-p "[[:space:]]*$"))
-            (let ((state (syntax-ppss (point))))
-              (unless (or (nth 3 state) (nth 4 state))
-                (let ((column (current-indentation)))
-                  (when (> column 0)
-                    (push column indents)
-                    (if (string-match-p "\\t" prefix)
-                        (setq hard-tabs (1+ hard-tabs))
-                      (setq soft-tabs (1+ soft-tabs)))))))))
-        (forward-line 1))
-      (let* ((total (length indents))
-             (candidates
-              (cl-loop for offset from style-policy-observation-min-offset
-                       to style-policy-observation-max-offset
-                       for matching = (seq-filter
-                                       (lambda (column)
-                                         (zerop (% column offset)))
-                                       indents)
-                       for quality = (if (zerop total) 0.0
-                                       (* 100.0 (/ (float (length matching))
-                                                   total)))
-                       for levels = (length (delete-dups (copy-sequence matching)))
-                       when (and (>= quality style-policy-observation-min-quality)
-                                 (>= levels
-                                     style-policy-observation-min-distinct-levels))
-                       collect (list offset quality levels)))
-             (best (car (sort candidates
-                              (lambda (left right)
-                                (if (= (cadr left) (cadr right))
-                                    (> (car left) (car right))
-                                  (> (cadr left) (cadr right)))))))
-             (enough (>= total style-policy-observation-min-relevant-lines))
-             (tabs-known
-              (and enough
-                   (or (zerop hard-tabs) (zerop soft-tabs)
-                       (>= hard-tabs (* 4 soft-tabs))
-                       (>= soft-tabs (* 4 hard-tabs)))))
-             result)
-        (when (and enough best)
-          (setq result (list :reliable t
-                             :indent-width (car best)
-                             :confidence (/ (cadr best) 100.0)
-                             :relevant-lines total
-                             :engine 'fallback)))
-        (when tabs-known
-          (setq result
-                (plist-put result :indent-tabs-mode (> hard-tabs soft-tabs))))
-        (or result
-            (list :reliable nil :relevant-lines total :engine 'fallback))))))
-
 (defun style-policy--dtrt-observation ()
   "Return a conservative indentation observation using dtrt-indent."
-  (when (and (fboundp 'dtrt-indent--calc-histogram)
-             (fboundp 'dtrt-indent--analyze))
-    (condition-case nil
-        (let* ((mapping
-                (and (fboundp 'dtrt-indent--search-hook-mapping)
-                     (cdr (dtrt-indent--search-hook-mapping major-mode))))
-               (language (or (car-safe mapping) 'default))
-               (dtrt-indent-min-relevant-lines
-                style-policy-observation-min-relevant-lines)
-               (dtrt-indent-min-quality style-policy-observation-min-quality)
-               (dtrt-indent-min-matching-indentations
-                style-policy-observation-min-distinct-levels)
-               (dtrt-indent-max-lines style-policy-observation-max-lines)
-               (result
-                (dtrt-indent--analyze
-                 (dtrt-indent--calc-histogram language)))
-               (best (alist-get :best-guess result))
-               (rejected (alist-get :rejected result))
-               (tabs-known (alist-get :change-indent-tabs-mode result))
-               observation)
-          (setq observation
-                (list :reliable (and best (not rejected))
-                      :confidence (alist-get :confidence result)
-                      :relevant-lines (alist-get :total-lines result)
-                      :engine 'dtrt-indent))
-          (when (and best (not rejected))
-            (setq observation
-                  (plist-put observation :indent-width (car best))))
-          (when tabs-known
-            (setq observation
-                  (plist-put observation :indent-tabs-mode
-                             (alist-get :indent-tabs-mode-setting result))))
-          observation)
-      (error nil))))
+  (let* ((mapping (cdr (dtrt-indent--search-hook-mapping major-mode)))
+         (language (or (car-safe mapping) 'default))
+         (dtrt-indent-min-relevant-lines
+          style-policy-observation-min-relevant-lines)
+         (dtrt-indent-min-quality style-policy-observation-min-quality)
+         (dtrt-indent-min-matching-indentations
+          style-policy-observation-min-distinct-levels)
+         (dtrt-indent-max-lines style-policy-observation-max-lines)
+         (result
+          (dtrt-indent--analyze
+           (dtrt-indent--calc-histogram language)))
+         (best (alist-get :best-guess result))
+         (rejected (alist-get :rejected result))
+         (tabs-known (alist-get :change-indent-tabs-mode result))
+         (observation
+          (list :reliable (and best (not rejected))
+                :confidence (alist-get :confidence result)
+                :relevant-lines (alist-get :total-lines result)
+                :rejection rejected
+                :engine 'dtrt-indent)))
+    (when (and best (not rejected))
+      (setq observation
+            (plist-put observation :indent-width (car best))))
+    (when tabs-known
+      (setq observation
+            (plist-put observation :indent-tabs-mode
+                       (alist-get :indent-tabs-mode-setting result))))
+    observation))
 
 (defun style-policy--observe ()
   "Observe indentation in the current buffer without changing settings."
-  (or (style-policy--dtrt-observation)
-      (style-policy--fallback-observation)))
+  (style-policy--dtrt-observation))
 
 (defun style-policy--active-formatters ()
   "Return formatter symbols selected for the current buffer."
@@ -1424,7 +1339,6 @@ contents.  The captured baseline remains available for another application."
       (unless (bound-and-true-p editorconfig-mode)
         (setq style-policy--enabled-editorconfig t)
         (editorconfig-mode 1))))
-  (require 'dtrt-indent nil t)
   (when style-policy-enable-ws-butler (require 'ws-butler nil t))
   (when style-policy-enable-apheleia
     (when (require 'apheleia nil t)

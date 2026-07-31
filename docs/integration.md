@@ -6,7 +6,8 @@ activation should normally be removed.
 
 ## Packages
 
-Install the integrations you want to use:
+Install style-policy's required dependency and the integrations you want to
+use:
 
 ```elisp
 (require-package 'editorconfig)
@@ -16,9 +17,9 @@ Install the integrations you want to use:
 (require-package 'ws-butler)
 ```
 
-They are optional at load time.  Without dtrt-indent, style-policy uses its
-own conservative indentation observer.  Without one of the minor-mode
-packages, that part of a decision is simply not applied.
+dtrt-indent 1.26 or newer is required at load time.  The remaining integration
+packages are optional; without one of them, that part of a decision is simply
+not applied.
 
 Install external formatter commands separately.  They may be user-global or
 project-local; an envrc/direnv environment is a convenient way to expose

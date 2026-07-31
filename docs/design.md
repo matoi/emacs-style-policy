@@ -4,8 +4,8 @@
 
 `style-policy` has four layers:
 
-1. **Observation** measures indentation in existing code.  dtrt-indent is
-   used when its diagnostic API is available.
+1. **Observation** uses the required dtrt-indent diagnostic engine to measure
+   indentation in existing code.
 2. **Discovery** collects EditorConfig properties, active formatter
    configuration, formatter availability, Git ownership, and explicit
    overrides.
