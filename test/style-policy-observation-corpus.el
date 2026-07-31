@@ -29,7 +29,7 @@
              (seq-remove
               (lambda (file)
                 (string-match-p
-                 "/\\(?:\\.git\\|node_modules\\|target\\|build\\|vendor\\)/"
+                 "/\\(?:\\.git\\|\\.venv\\|node_modules\\|target\\|build\\|vendor\\)/"
                  file))
               (directory-files-recursively root regexp))))
         (if limit (seq-take files limit) files)))))

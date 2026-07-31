@@ -18,11 +18,13 @@ test-apheleia:
 
 observation-corpus:
 	$(EMACS) -Q --batch -L . \
+	  --eval '(setq load-prefer-newer t)' \
 	  -l test/style-policy-observation-corpus.el
 
 observation-check:
 	STYLE_POLICY_OBSERVATION_FAIL_ON_ERROR=1 \
 	  $(EMACS) -Q --batch -L . \
+	  --eval '(setq load-prefer-newer t)' \
 	  -l test/style-policy-observation-corpus.el
 
 check:

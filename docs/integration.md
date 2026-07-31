@@ -17,7 +17,7 @@ use:
 (require-package 'ws-butler)
 ```
 
-dtrt-indent 1.26 or newer is required at load time.  The remaining integration
+dtrt-indent 1.28 or newer is required at load time.  The remaining integration
 packages are optional; without one of them, that part of a decision is simply
 not applied.
 

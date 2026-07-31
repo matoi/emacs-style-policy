@@ -5,7 +5,7 @@
 ;; Author: Matoi
 ;; URL: https://github.com/matoi/emacs-style-policy
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (dtrt-indent "1.26"))
+;; Package-Requires: ((emacs "29.1") (dtrt-indent "1.28"))
 ;; Keywords: convenience, tools
 
 ;; This file is not part of GNU Emacs.
@@ -45,7 +45,7 @@
            dtrt-indent--calc-histogram
            dtrt-indent--analyze))
   (unless (fboundp function)
-    (error "style-policy requires dtrt-indent 1.26 or newer: missing %s"
+    (error "style-policy requires dtrt-indent 1.28 or newer: missing %s"
            function)))
 
 (defgroup style-policy nil

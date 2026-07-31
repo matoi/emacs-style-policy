@@ -55,7 +55,7 @@ Put the repository on `load-path`, then enable the global mode:
 (style-policy-mode 1)
 ```
 
-dtrt-indent 1.26 or newer is a required dependency and supplies indentation
+dtrt-indent 1.28 or newer is a required dependency and supplies indentation
 observations.
 The integrations with EditorConfig, Apheleia, aggressive-indent, and
 ws-butler are optional.  When an optional integration package is installed,
