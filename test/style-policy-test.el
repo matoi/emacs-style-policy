@@ -578,5 +578,21 @@
       (should-not style-policy-current-decision)
       (style-policy-buffer-mode -1))))
 
+(ert-deftest style-policy-explain-names-the-source-buffer ()
+  (let ((help-buffer "*style-policy*"))
+    (unwind-protect
+        (with-temp-buffer
+          (setq buffer-file-name "/tmp/example.zsh")
+          (setq-local style-policy-current-decision
+                      (style-policy--decide :kind 'owned))
+          (save-window-excursion
+            (style-policy-explain))
+          (with-current-buffer help-buffer
+            (goto-char (point-min))
+            (should (looking-at
+                     "style-policy decision for /tmp/example\\.zsh$"))))
+      (when-let ((buffer (get-buffer help-buffer)))
+        (kill-buffer buffer)))))
+
 (provide 'style-policy-test)
 ;;; style-policy-test.el ends here

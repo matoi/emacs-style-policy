@@ -6,12 +6,17 @@ activation should normally be removed.
 
 ## Packages
 
-Install style-policy's required dependency and the integrations you want to
-use:
+Install style-policy itself through `package-vc`; package.el installs its
+required dependency automatically:
 
 ```elisp
+(require 'package-vc)
+(unless (package-installed-p 'style-policy)
+  (package-vc-install
+   "https://github.com/matoi/emacs-style-policy"
+   nil nil 'style-policy))
+
 (require-package 'editorconfig)
-(require-package 'dtrt-indent)
 (require-package 'apheleia)
 (require-package 'aggressive-indent)
 (require-package 'ws-butler)
@@ -29,10 +34,6 @@ commands are shown by `style-policy-explain` and inhibit automatic formatting.
 ## Activation
 
 ```elisp
-(add-to-list
- 'load-path
- (expand-file-name "~/ghq/github.com/matoi/emacs-style-policy"))
-
 (require 'style-policy)
 
 (setq style-policy-owned-remote-owners '("matoi")

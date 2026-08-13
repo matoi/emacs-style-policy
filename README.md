@@ -43,10 +43,15 @@ are available in owned projects but require an override in external projects.
 
 ## Installation
 
-Put the repository on `load-path`, then enable the global mode:
+On Emacs 29 or newer, install the repository with `package-vc`, then enable
+the global mode:
 
 ```elisp
-(add-to-list 'load-path "/path/to/emacs-style-policy")
+(require 'package-vc)
+(unless (package-installed-p 'style-policy)
+  (package-vc-install
+   "https://github.com/matoi/emacs-style-policy"
+   nil nil 'style-policy))
 (require 'style-policy)
 
 (setq style-policy-owned-remote-owners '("matoi")
@@ -54,6 +59,10 @@ Put the repository on `load-path`, then enable the global mode:
       '("~/ghq/github.com/matoi/"))
 (style-policy-mode 1)
 ```
+
+`package-vc` checks out the repository in package.el's package directory and
+handles dependency installation, autoload generation, and byte compilation.
+It does not update an already installed checkout in the snippet above.
 
 dtrt-indent 1.28 or newer is a required dependency and supplies indentation
 observations.

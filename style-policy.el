@@ -1403,10 +1403,11 @@ contents.  The captured baseline remains available for another application."
     (style-policy-refresh))
   (if (not style-policy-current-decision)
       (user-error "Style-policy does not apply to this buffer")
-    (let ((decision style-policy-current-decision))
+    (let ((decision style-policy-current-decision)
+          (subject (or buffer-file-name (buffer-name))))
       (with-help-window "*style-policy*"
         (princ (format "style-policy decision for %s\n\n"
-                       (or buffer-file-name (buffer-name))))
+                       subject))
         (princ (format "Project kind:       %s\n"
                        (style-policy-decision-kind decision)))
         (princ (format "Project root:       %s\n"
