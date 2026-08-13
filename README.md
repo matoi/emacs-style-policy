@@ -116,6 +116,13 @@ Use `M-x style-policy-explain` to inspect the inputs, conflicts, decision,
 formatter availability, and applied settings for the current buffer.  Use
 `M-x style-policy-refresh` after changing project configuration.
 
+`M-x style-policy-format-region-or-buffer` applies the same decision to an
+explicit formatting request.  An active region is indented with the resolved
+buffer-local indentation settings.  A whole buffer uses the authorized
+Apheleia pipeline when available and otherwise falls back to Emacs
+indentation.  Trailing whitespace follows EditorConfig policy, and the
+command never unconditionally converts TAB characters.
+
 When buffer policy is enabled, style-policy saves the buffer-local style
 settings and managed minor-mode states that existed before it applied a
 decision.  Refresh restores that fixed baseline, rediscovers the current

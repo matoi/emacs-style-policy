@@ -594,5 +594,54 @@
       (when-let ((buffer (get-buffer help-buffer)))
         (kill-buffer buffer)))))
 
+(ert-deftest style-policy-manual-format-uses-authorized-formatter ()
+  (with-temp-buffer
+    (let ((style-policy-current-decision
+           (style-policy--make-decision
+            :auto-format t
+            :effective-formatters '(isort black)))
+          called)
+      (cl-letf (((symbol-function 'apheleia-format-buffer)
+                 (lambda (formatter &optional _success-callback &rest _args)
+                   (setq called formatter))))
+        (style-policy-format-region-or-buffer))
+      (should (equal called '(isort black))))))
+
+(ert-deftest style-policy-manual-format-keeps-region-local ()
+  (with-temp-buffer
+    (insert "first\nsecond\n")
+    (goto-char (point-min))
+    (push-mark (line-end-position) t t)
+    (let ((transient-mark-mode t)
+          (style-policy-current-decision
+           (style-policy--make-decision
+            :auto-format t
+            :effective-formatters '(black)
+            :trim-trailing-whitespace t))
+          formatter-called
+          indented-range)
+      (cl-letf (((symbol-function 'apheleia-format-buffer)
+                 (lambda (&rest _args) (setq formatter-called t)))
+                ((symbol-function 'indent-region)
+                 (lambda (start end &rest _args)
+                   (setq indented-range
+                         (cons (marker-position start)
+                               (marker-position end))))))
+        (style-policy-format-region-or-buffer))
+      (should-not formatter-called)
+      (should (equal indented-range
+                     (cons (point-min) (line-end-position)))))))
+
+(ert-deftest style-policy-manual-format-honors-trailing-whitespace-policy ()
+  (dolist (case '((nil . "value  \n") (t . "value\n")))
+    (with-temp-buffer
+      (insert "value  \n")
+      (let ((style-policy-current-decision
+             (style-policy--make-decision
+              :trim-trailing-whitespace (car case))))
+        (cl-letf (((symbol-function 'indent-region) #'ignore))
+          (style-policy-format-region-or-buffer))
+        (should (equal (buffer-string) (cdr case)))))))
+
 (provide 'style-policy-test)
 ;;; style-policy-test.el ends here

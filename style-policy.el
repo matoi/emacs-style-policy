@@ -230,6 +230,7 @@ formatting on and nil forces it off.")
 (defvar apheleia-formatters)
 (defvar apheleia-formatter)
 (defvar apheleia-mode)
+(declare-function apheleia-format-buffer "apheleia" (formatter &optional success-callback &rest arguments))
 
 (defun style-policy--plist-has-p (plist property)
   "Determine whether PLIST has PROPERTY, including a nil value."
@@ -1295,6 +1296,53 @@ contents.  The captured baseline remains available for another application."
                (style-policy-decision-reason
                 style-policy-current-decision)))
     style-policy-current-decision))
+
+(defun style-policy--trim-trailing-whitespace-p ()
+  "Return non-nil when manual formatting may remove trailing whitespace."
+  (or (null style-policy-current-decision)
+      (style-policy-decision-trim-trailing-whitespace
+       style-policy-current-decision)))
+
+(defun style-policy--indent-region (start end description)
+  "Indent START through END and report DESCRIPTION.
+
+Trailing whitespace is removed only when the current policy permits it."
+  (let ((start-marker (copy-marker start))
+        (end-marker (copy-marker end t)))
+    (unwind-protect
+        (save-excursion
+          (indent-region start-marker end-marker)
+          (when (style-policy--trim-trailing-whitespace-p)
+            (delete-trailing-whitespace start-marker end-marker)))
+      (set-marker start-marker nil)
+      (set-marker end-marker nil)))
+  (message "Formatted %s using buffer indentation policy." description))
+
+;;;###autoload
+(defun style-policy-format-region-or-buffer ()
+  "Format the active region or current buffer according to style-policy.
+
+An active region is indented using the buffer-local indentation settings.
+For a whole buffer, run the formatter pipeline only when the current policy
+has authorized it and Apheleia is available.  Otherwise, fall back to Emacs
+indentation.  This command never unconditionally converts TAB characters."
+  (interactive)
+  (let* ((region-selected (use-region-p))
+         (start (if region-selected (region-beginning) (point-min)))
+         (end (if region-selected (region-end) (point-max)))
+         (formatters
+          (and (not region-selected)
+               style-policy-current-decision
+               (style-policy-decision-auto-format
+                style-policy-current-decision)
+               (style-policy-decision-effective-formatters
+                style-policy-current-decision))))
+    (if (and formatters (fboundp 'apheleia-format-buffer))
+        (apheleia-format-buffer
+         (if (null (cdr formatters)) (car formatters) formatters)
+         (lambda () (message "Formatted buffer using %s." formatters)))
+      (style-policy--indent-region
+       start end (if region-selected "region" "buffer")))))
 
 (defun style-policy--after-editorconfig (&rest _properties)
   "Run after EditorConfig application to reapply style-policy."
