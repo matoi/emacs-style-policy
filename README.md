@@ -64,11 +64,15 @@ the global mode:
 handles dependency installation, autoload generation, and byte compilation.
 It does not update an already installed checkout in the snippet above.
 
-dtrt-indent 1.28 or newer is a required dependency and supplies indentation
-observations.
-The integrations with EditorConfig, Apheleia, aggressive-indent, and
-ws-butler are optional.  When an optional integration package is installed,
-`style-policy` loads and coordinates it.
+dtrt-indent 1.28 or newer supplies indentation observations.  EditorConfig,
+Apheleia, and ws-butler are also required dependencies because they provide
+policy inputs and execute the resulting formatting and whitespace decisions.
+`package-vc` installs these dependencies automatically.
+
+The aggressive-indent integration remains optional and is disabled by
+default.  Install the package and set
+`style-policy-enable-aggressive-indent` to non-nil to let broad-format
+permission control it in the configured Lisp modes.
 
 Apheleia does not install formatter executables.  Install the tools selected
 by `apheleia-mode-alist`, or provide them through a project environment such
@@ -83,6 +87,11 @@ a global executable remains usable for configuration inspection.  For
 StyLua, the uncustomized Apheleia command is augmented with the current file
 path and parent-directory search so that formatter execution and policy
 discovery use the same `stylua.toml`.
+
+Zsh buffers are an exception to the external-executable rule.  They use an
+internal Apheleia formatter backed by Emacs's shell indentation engine.  It
+still runs automatically only when the normal style-policy project decision
+authorizes whole-buffer formatting.
 
 style-policy invokes dtrt-indent's diagnostic engine without enabling
 `dtrt-indent-mode` and binds conservative observation thresholds:

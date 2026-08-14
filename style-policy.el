@@ -5,7 +5,8 @@
 ;; Author: Matoi
 ;; URL: https://github.com/matoi/emacs-style-policy
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (dtrt-indent "1.28"))
+;; Package-Requires: ((emacs "29.1") (apheleia "0") (dtrt-indent "1.28")
+;;                    (editorconfig "0") (ws-butler "0"))
 ;; Keywords: convenience, tools
 
 ;; This file is not part of GNU Emacs.
@@ -34,18 +35,21 @@
 
 ;;; Code:
 
+(require 'apheleia)
 (require 'cl-lib)
 (require 'dtrt-indent)
+(require 'editorconfig)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'ws-butler)
 
 (dolist (function
          '(dtrt-indent--search-hook-mapping
            dtrt-indent--calc-histogram
            dtrt-indent--analyze))
   (unless (fboundp function)
-    (error "style-policy requires dtrt-indent 1.28 or newer: missing %s"
+    (error "Style-policy requires dtrt-indent 1.28 or newer: missing %s"
            function)))
 
 (defgroup style-policy nil
@@ -75,21 +79,21 @@ without an origin remote."
   :group 'style-policy)
 
 (defcustom style-policy-enable-editorconfig t
-  "Whether `style-policy-mode' should enable EditorConfig when available."
+  "Whether `style-policy-mode' should enable EditorConfig."
   :type 'boolean
   :group 'style-policy)
 
 (defcustom style-policy-enable-ws-butler t
-  "Whether decisions should control `ws-butler-mode' when available."
+  "Whether decisions should control `ws-butler-mode'."
   :type 'boolean
   :group 'style-policy)
 
 (defcustom style-policy-enable-apheleia t
-  "Whether decisions should control `apheleia-mode' when available."
+  "Whether decisions should control `apheleia-mode'."
   :type 'boolean
   :group 'style-policy)
 
-(defcustom style-policy-enable-aggressive-indent t
+(defcustom style-policy-enable-aggressive-indent nil
   "Whether decisions should control `aggressive-indent-mode' when available."
   :type 'boolean
   :group 'style-policy)
@@ -230,7 +234,10 @@ formatting on and nil forces it off.")
 (defvar apheleia-formatters)
 (defvar apheleia-formatter)
 (defvar apheleia-mode)
+(defvar sh-basic-offset)
+(defvar sh-shell)
 (declare-function apheleia-format-buffer "apheleia" (formatter &optional success-callback &rest arguments))
+(declare-function sh-set-shell "sh-script" (shell &optional no-query-flag insert-flag))
 
 (defun style-policy--plist-has-p (plist property)
   "Determine whether PLIST has PROPERTY, including a nil value."
@@ -269,7 +276,9 @@ ROOT and KIND identify the project.  OVERRIDE controls automatic formatting.
 OBSERVATION and EDITORCONFIG describe the discovered style.  FORMATTERS is the
 user-selected pipeline, and FORMATTER-RESULTS describes project configuration,
 style, and availability for each member.  The singular FORMATTER arguments are
-accepted for compatibility with callers constructing a one-formatter input."
+accepted for compatibility with callers constructing a one-formatter input;
+FORMATTER-CONFIG and FORMATTER-STYLE describe that formatter, while
+FORMATTER-STATUSES records availability."
   (let* ((reliable (style-policy--reliable-observation-p observation))
          (observed-style (and reliable observation))
          (editor-conflicts
@@ -628,14 +637,52 @@ accepted for compatibility with callers constructing a one-formatter input."
   "Observe indentation in the current buffer without changing settings."
   (style-policy--dtrt-observation))
 
+(cl-defun style-policy--apheleia-indent-shell-buffer
+    (&key buffer scratch callback &allow-other-keys)
+  "Indent shell BUFFER through Apheleia's SCRATCH buffer, then call CALLBACK."
+  (condition-case error-data
+      (progn
+        (let ((mode (buffer-local-value 'major-mode buffer))
+              (shell (buffer-local-value 'sh-shell buffer))
+              (tabs (buffer-local-value 'indent-tabs-mode buffer))
+              (width (buffer-local-value 'sh-basic-offset buffer)))
+          (with-current-buffer scratch
+            (funcall mode)
+            (sh-set-shell
+             (if (symbolp shell) (symbol-name shell) shell)
+             nil nil)
+            (set 'indent-tabs-mode tabs)
+            (set 'sh-basic-offset width)
+            (let ((inhibit-message t)
+                  (message-log-max nil))
+              (indent-region-line-by-line (point-min) (point-max)))))
+        (funcall callback))
+    (error
+     (funcall callback error-data))))
+
+(add-to-list
+ 'apheleia-formatters
+ '(style-policy-shell-indent . style-policy--apheleia-indent-shell-buffer))
+
+(defun style-policy--zsh-buffer-p ()
+  "Return non-nil when the current buffer edits Zsh shell code."
+  (and (derived-mode-p 'sh-mode)
+       (eq sh-shell 'zsh)))
+
 (defun style-policy--active-formatters ()
   "Return formatter symbols selected for the current buffer."
-  (let ((formatters
-         (when (fboundp 'apheleia--get-formatters)
-           (condition-case nil (apheleia--get-formatters) (error nil)))))
+  (let* ((selection
+          (when (fboundp 'apheleia--get-formatters)
+            (condition-case nil (apheleia--get-formatters) (error nil))))
+         (formatters
+          (cond
+           ((null selection) nil)
+           ((symbolp selection) (list selection))
+           ((consp selection) (delq nil (copy-sequence selection))))))
     (cond
-     ((symbolp formatters) (list formatters))
-     ((consp formatters) formatters)
+     (formatters formatters)
+     ((and style-policy-enable-apheleia (style-policy--zsh-buffer-p))
+      '(style-policy-shell-indent))
      ((alist-get major-mode style-policy-fallback-formatters)
       (list (alist-get major-mode style-policy-fallback-formatters))))))
 
@@ -720,7 +767,7 @@ Do not search above BOUNDARY when it is non-nil."
           :available available)))
 
 (defun style-policy--formatter-statuses (formatters directory boundary)
-  "Return availability records for FORMATTERS from DIRECTORY."
+  "Return availability records for FORMATTERS from DIRECTORY through BOUNDARY."
   (mapcar (lambda (formatter)
             (style-policy--formatter-status formatter directory boundary))
           formatters))
@@ -852,7 +899,9 @@ Accept files named in NAMES, or FILENAME when it matches REGEXP."
 
 (defun style-policy--formatter-config
     (formatter directory boundary &optional editorconfig-properties)
-  "Find FORMATTER configuration from DIRECTORY through BOUNDARY."
+  "Find FORMATTER configuration from DIRECTORY through BOUNDARY.
+
+EDITORCONFIG-PROPERTIES supplies properties already resolved for the file."
   (pcase (style-policy--formatter-family formatter)
     ('prettier (style-policy--prettier-config directory boundary))
     ('black
@@ -947,7 +996,7 @@ Accept files named in NAMES, or FILENAME when it matches REGEXP."
       (and (zerop (car result)) (cdr result)))))
 
 (defun style-policy--prettier-module (directory)
-  "Return the Prettier module entry that applies in DIRECTORY.
+  "Return the applicable Prettier module entry in DIRECTORY.
 
 Prefer a project-local package.  When the formatter is only installed as a
 global executable, locate the npm package that owns that executable."
@@ -1168,7 +1217,7 @@ overridden even when their baseline came from file or directory locals."
     (funcall mode (if enabled 1 -1))))
 
 (defun style-policy--capture-baseline ()
-  "Capture style settings before style-policy changes the current buffer."
+  "Capture style settings before changing the current buffer."
   (setq style-policy--original-variables nil
         style-policy--original-modes nil)
   (dolist (variable
@@ -1379,18 +1428,15 @@ indentation.  This command never unconditionally converts TAB characters."
     (setq style-policy--original-apheleia-stylua-command nil)))
 
 (defun style-policy--load-integrations ()
-  "Load optional integration packages and register their hooks."
+  "Activate enabled integration packages and register their hooks."
   (when style-policy-enable-editorconfig
-    (when (require 'editorconfig nil t)
-      (add-hook 'editorconfig-after-apply-functions
-                #'style-policy--after-editorconfig)
-      (unless (bound-and-true-p editorconfig-mode)
-        (setq style-policy--enabled-editorconfig t)
-        (editorconfig-mode 1))))
-  (when style-policy-enable-ws-butler (require 'ws-butler nil t))
+    (add-hook 'editorconfig-after-apply-functions
+              #'style-policy--after-editorconfig)
+    (unless (bound-and-true-p editorconfig-mode)
+      (setq style-policy--enabled-editorconfig t)
+      (editorconfig-mode 1)))
   (when style-policy-enable-apheleia
-    (when (require 'apheleia nil t)
-      (style-policy--adjust-apheleia-formatters))
+    (style-policy--adjust-apheleia-formatters)
     (when (boundp 'apheleia-inhibit-functions)
       (add-hook 'apheleia-inhibit-functions
                 #'style-policy--apheleia-inhibit-p)))

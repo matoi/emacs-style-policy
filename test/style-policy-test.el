@@ -11,6 +11,58 @@
   '(:reliable t :indent-tabs-mode nil :indent-width 4
     :confidence 1.0 :relevant-lines 50))
 
+(ert-deftest style-policy-loads-required-integrations ()
+  (dolist (feature '(apheleia editorconfig ws-butler))
+    (should (featurep feature))))
+
+(ert-deftest style-policy-selects-internal-indentation-for-zsh ()
+  (with-temp-buffer
+    (sh-mode)
+    (sh-set-shell "zsh")
+    (let ((apheleia-mode-alist nil)
+          (style-policy-enable-apheleia t))
+      (setq-local apheleia-formatter nil)
+      (should (equal (style-policy--active-formatters)
+                     '(style-policy-shell-indent))))))
+
+(ert-deftest style-policy-does-not-force-zsh-indentation-on-other-shells ()
+  (with-temp-buffer
+    (sh-mode)
+    (sh-set-shell "bash")
+    (let ((apheleia-mode-alist nil)
+          (style-policy-enable-apheleia t))
+      (setq-local apheleia-formatter nil)
+      (should-not (style-policy--active-formatters)))))
+
+(ert-deftest style-policy-shell-indentation-formatter-preserves-buffer-style ()
+  (let ((source (generate-new-buffer " *style-policy-shell-source*"))
+        (scratch (generate-new-buffer " *style-policy-shell-scratch*"))
+        callback-error
+        callback-called)
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (sh-mode)
+            (sh-set-shell "zsh")
+            (setq-local indent-tabs-mode nil
+                        sh-basic-offset 2))
+          (with-current-buffer scratch
+            (insert "if true; then\necho value\nfi\n"))
+          (style-policy--apheleia-indent-shell-buffer
+           :buffer source
+           :scratch scratch
+           :callback
+           (lambda (&optional error-data)
+             (setq callback-called t
+                   callback-error error-data)))
+          (should callback-called)
+          (should-not callback-error)
+          (with-current-buffer scratch
+            (should (equal (buffer-string)
+                           "if true; then\n  echo value\nfi\n"))))
+      (kill-buffer source)
+      (kill-buffer scratch))))
+
 (ert-deftest style-policy-external-without-formatter-config-is-safe ()
   (let ((decision
          (style-policy--decide

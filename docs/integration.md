@@ -7,7 +7,7 @@ activation should normally be removed.
 ## Packages
 
 Install style-policy itself through `package-vc`; package.el installs its
-required dependency automatically:
+required dependencies automatically:
 
 ```elisp
 (require 'package-vc)
@@ -15,16 +15,11 @@ required dependency automatically:
   (package-vc-install
    "https://github.com/matoi/emacs-style-policy"
    nil nil 'style-policy))
-
-(require-package 'editorconfig)
-(require-package 'apheleia)
-(require-package 'aggressive-indent)
-(require-package 'ws-butler)
 ```
 
-dtrt-indent 1.28 or newer is required at load time.  The remaining integration
-packages are optional; without one of them, that part of a decision is simply
-not applied.
+dtrt-indent 1.28 or newer, EditorConfig, Apheleia, and ws-butler are required
+at load time.  aggressive-indent remains optional and is disabled by default;
+install it and enable `style-policy-enable-aggressive-indent` when desired.
 
 Install external formatter commands separately.  They may be user-global or
 project-local; an envrc/direnv environment is a convenient way to expose
